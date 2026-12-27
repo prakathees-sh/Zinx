@@ -43,17 +43,12 @@ To open Electron against the last production build, run `npm run desktop` after 
 - `src/storage` defines the persistence adapter contract.
 - `desktop` contains Electron process code. The renderer runs with context isolation, sandboxing, and Node integration disabled.
 
-M0 only establishes these contracts and a visual shell. There is no account system, payment flow, cloud database, streaming provider, local file scanner, or playback engine.
+The app remains local-first: there is no account system, payment flow, cloud database, streaming provider, local file scanner, or playback engine.
 
-## Roadmap
+## Milestones
 
 - **M0 — Project Foundation:** project setup, responsive shell, design tokens, domain contracts, and desktop entry point.
-- **M1 — Local Library:** authorized folder selection, local audio discovery, and library browsing.
-- **M2 — Playback Core:** local playback controls, queue behavior, and playback state integration.
-- **M3 — Library Experience:** search, sorting, playlists, and collection management.
-- **M4 — Artwork Themes:** artwork color extraction and accessible dynamic accent colors.
-- **M5 — Listening Details:** metadata, lyrics-ready presentation, and richer now-playing views.
-- **M6 — Desktop Polish:** platform-specific integration, keyboard support, and packaging for Linux and Windows.
-- **M7 — Quality and Release:** performance tuning, accessibility review, regression coverage, and release readiness.
+- **M1 — Visual Interface:** Home, Search, and Your Library views; typed mock music data; interactive player controls; a toggleable Now Playing panel; and artwork-driven accent colors.
+- **M2 — Playback Core:** local audio playback, queue behavior, and playback state integration.
 
-The roadmap is directional; future milestones are not implemented in M0.
+M1 uses local mock data and generated CSS artwork. It does not scan local files or play audio; those belong to M2.
