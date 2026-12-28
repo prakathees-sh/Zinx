@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { albums, playlists, recentlyPlayedIds, tracks } from '../library/mockData'
 import type { MockAlbum } from '../library/mockData'
 import type { Album, Track } from '../library/types'
+import type { LibrarySnapshot, PlayerPreferences } from '../library/desktopBridge'
+import { AudioEngine } from '../player/AudioEngine'
 
 type Page = 'Home' | 'Search' | 'Your Library'
 type IconName = 'home' | 'search' | 'library' | 'plus' | 'heart' | 'chevron' | 'more' | 'back' | 'forward' | 'play' | 'pause' | 'shuffle' | 'previous' | 'next' | 'repeat' | 'volume' | 'queue' | 'close' | 'music' | 'clock' | 'disc'
@@ -15,13 +17,16 @@ function Icon({ name, size = 19 }: { name: IconName; size?: number }) {
 }
 
 export default function App() {
+  const desktop = window.zinx
+  const [engine] = useState(() => desktop ? new AudioEngine() : null)
   const [page, setPage] = useState<Page>('Home')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<Track | null>(tracks[0])
+  const [selected, setSelected] = useState<Track | null>(desktop ? null : tracks[0])
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [duration, setDuration] = useState(desktop ? 0 : (tracks[0]?.durationMs ?? 0) / 1000)
   const [volume, setVolume] = useState(68)
   const [shuffle, setShuffle] = useState(false)
   const [repeat, setRepeat] = useState<0 | 1 | 2>(0)
@@ -29,38 +34,136 @@ export default function App() {
   const [sort, setSort] = useState<'Recently added' | 'Alphabetical'>('Recently added')
   const [liked, setLiked] = useState<string[]>(['still-water-1'])
   const [playlistPage, setPlaylistPage] = useState<string | null>(null)
-  const [recent, setRecent] = useState(recentlyPlayedIds)
+  const [recent, setRecent] = useState<string[]>(desktop ? [] : recentlyPlayedIds)
+  const [localTracks, setLocalTracks] = useState<Track[]>([])
+  const [libraryReady, setLibraryReady] = useState(!desktop)
+  const [libraryNotice, setLibraryNotice] = useState('')
+  const [muted, setMuted] = useState(false)
+  const [accent, setAccent] = useState('#a7a9ae')
+  const [prefsLoaded, setPrefsLoaded] = useState(!desktop)
+  const repeatRef = useRef(repeat)
+  const shuffleRef = useRef(shuffle)
+  const trackRef = useRef(selected)
+  const tracksRef = useRef<Track[]>(desktop ? [] : tracks)
+  const progressRef = useRef(progress)
+
+  const activeTracks = desktop ? localTracks : tracks
+  const activeAlbums = useMemo(() => {
+    if (!desktop) return albums
+    const unique = new Map<string, Album>()
+    localTracks.forEach((track) => { if (track.album) unique.set(track.album.id, track.album) })
+    return [...unique.values()].map((album) => ({ ...album, palette: albumPalette(album.id), description: album.title })) as MockAlbum[]
+  }, [desktop, localTracks])
+  const displayPlaylists = desktop ? [] : playlists
 
   useEffect(() => {
+    if (engine) return engine.subscribe((state) => { setProgress(state.currentTime); progressRef.current = state.currentTime; setDuration(state.duration); setPlaying(state.playing); if (state.error) setLibraryNotice(state.error) })
     if (!playing || !selected) return
     const timer = window.setInterval(() => setProgress((value) => {
       if (value + 1 >= selected.durationMs / 1000) { setPlaying(false); return selected.durationMs / 1000 }
       return value + 1
     }), 1000)
     return () => window.clearInterval(timer)
-  }, [playing, selected])
+  }, [engine, playing, selected])
 
-  const selectedAlbum = (selected?.album as MockAlbum | undefined) ?? albums[0]
-  const appStyle = { '--accent': selectedAlbum.palette, '--accent-soft': `${selectedAlbum.palette}28` } as CSSProperties
+  useEffect(() => {
+    repeatRef.current = repeat; shuffleRef.current = shuffle; trackRef.current = selected; tracksRef.current = activeTracks; progressRef.current = progress
+  }, [repeat, shuffle, selected, activeTracks, progress])
+
+  useEffect(() => {
+    if (!engine || !desktop) return
+    engine.setEndedHandler(() => {
+      if (repeatRef.current === 2) { engine.seek(0); void engine.play(); return }
+      if (repeatRef.current === 1) { stepTrack(1); return }
+      setPlaying(false)
+    })
+  }, [engine, desktop])
+
+  useEffect(() => {
+    if (!desktop) return
+    let active = true
+    desktop.getLibrary().then((snapshot) => { if (active) applyLibrarySnapshot(snapshot, false) }).catch(() => { if (active) { setLibraryReady(true); setLibraryNotice('The local library could not be loaded.') } })
+    return () => { active = false }
+  }, [desktop])
+
+  useEffect(() => { if (engine) { engine.setVolume(volume); engine.setMuted(muted) } }, [engine, volume, muted])
+
+  useEffect(() => {
+    if (!desktop || !prefsLoaded) return
+    const preferences: PlayerPreferences = { volume, muted, shuffle, repeat, currentTrackId: selected?.id ?? null, position: progressRef.current }
+    void desktop.savePreferences(preferences)
+  }, [desktop, prefsLoaded, volume, muted, shuffle, repeat, selected])
+
+  useEffect(() => {
+    if (!desktop || !prefsLoaded || !playing) return
+    const timer = window.setInterval(() => { void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected?.id ?? null, position: progressRef.current }) }, 15000)
+    return () => window.clearInterval(timer)
+  }, [desktop, prefsLoaded, playing, volume, muted, shuffle, repeat, selected])
+
+  useEffect(() => {
+    if (!selected?.artworkUrl) { setAccent(selected ? albumPalette(selected.album?.id ?? selected.id) : '#a7a9ae'); return }
+    const image = new Image()
+    image.crossOrigin = 'anonymous'
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas'); canvas.width = 8; canvas.height = 8
+        const context = canvas.getContext('2d', { willReadFrequently: true }); if (!context) return
+        context.drawImage(image, 0, 0, 8, 8)
+        const pixels = context.getImageData(0, 0, 8, 8).data
+        let red = 0; let green = 0; let blue = 0; let count = 0
+        for (let index = 0; index < pixels.length; index += 4) { if (pixels[index + 3] > 100) { red += pixels[index]; green += pixels[index + 1]; blue += pixels[index + 2]; count += 1 } }
+        if (count) setAccent(`rgb(${Math.round(red / count)}, ${Math.round(green / count)}, ${Math.round(blue / count)})`)
+      } catch { setAccent(albumPalette(selected.album?.id ?? selected.id)) }
+    }
+    image.onerror = () => setAccent(albumPalette(selected.album?.id ?? selected.id))
+    image.src = selected.artworkUrl
+  }, [selected])
+
+  const selectedAlbum = (selected?.album as MockAlbum | undefined) ?? activeAlbums[0] ?? albums[0]
+  const appStyle = { '--accent': accent, '--accent-soft': `${accent}28` } as CSSProperties
   const currentPlaylist = playlists.find((item) => item.id === playlistPage)
   const searchResults = useMemo(() => {
     const term = query.trim().toLowerCase()
-    if (!term) return tracks.slice(0, 6)
-    return tracks.filter((track) => `${track.title} ${track.artists.map((a) => a.name).join(' ')} ${track.album?.title ?? ''}`.toLowerCase().includes(term))
-  }, [query])
+    if (!term) return activeTracks.slice(0, 12)
+    return activeTracks.filter((track) => `${track.title} ${track.artists.map((a) => a.name).join(' ')} ${track.album?.title ?? ''}`.toLowerCase().includes(term))
+  }, [query, activeTracks])
+
+  function applyLibrarySnapshot(snapshot: LibrarySnapshot, announce: boolean) {
+    setLocalTracks(snapshot.tracks); setLibraryReady(true); setLibraryNotice(snapshot.notice ?? '')
+    setVolume(snapshot.preferences.volume); setMuted(snapshot.preferences.muted); setShuffle(snapshot.preferences.shuffle); setRepeat(snapshot.preferences.repeat)
+    const restored = snapshot.tracks.find((track) => track.id === snapshot.preferences.currentTrackId) ?? snapshot.tracks[0] ?? null
+    setSelected(restored); setProgress(restored && restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0); setDuration(restored ? restored.durationMs / 1000 : 0)
+    if (engine && restored) { engine.load(restored); engine.seek(restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0) }
+    setPrefsLoaded(true)
+    if (announce && !snapshot.notice) setLibraryNotice(`Library refreshed · ${snapshot.tracks.length} tracks`)
+  }
+
+  async function addMusicFolder() {
+    if (!desktop) return
+    try { const snapshot = await desktop.addMusicFolder(); if (snapshot) applyLibrarySnapshot(snapshot, true) }
+    catch { setLibraryNotice('ZINX could not import that folder. Check its permissions and try again.') }
+  }
+  async function rescanFolders() {
+    if (!desktop) return
+    try { applyLibrarySnapshot(await desktop.rescanFolders(), true) }
+    catch { setLibraryNotice('The selected folders could not be rescanned.') }
+  }
 
   function playTrack(track: Track) {
-    setSelected(track); setProgress(0); setPlaying(true); setRecent((ids) => [track.id, ...ids.filter((id) => id !== track.id)].slice(0, 6))
+    if (engine) { if (track.id !== trackRef.current?.id) engine.load(track); else engine.seek(0); void engine.play() }
+    setSelected(track); setProgress(0); setDuration(track.durationMs / 1000); setPlaying(true); setRecent((ids) => [track.id, ...ids.filter((id) => id !== track.id)].slice(0, 6))
   }
   function stepTrack(direction: number) {
-    const index = Math.max(0, tracks.findIndex((track) => track.id === selected?.id))
-    const next = shuffle ? tracks[Math.floor(Math.random() * tracks.length)] : tracks[(index + direction + tracks.length) % tracks.length]
+    const pool = tracksRef.current
+    if (!pool.length) return
+    const index = Math.max(0, pool.findIndex((track) => track.id === trackRef.current?.id))
+    const next = shuffleRef.current ? pool[Math.floor(Math.random() * pool.length)] : pool[(index + direction + pool.length) % pool.length]
     if (next) playTrack(next)
   }
   function openPage(next: Page) { setPlaylistPage(null); setPage(next) }
   function pageTitle() { return currentPlaylist?.name ?? page }
 
-  const visibleTracks = currentPlaylist ? tracks.filter((track) => currentPlaylist.trackIds.includes(track.id)) : page === 'Search' ? searchResults : tracks
+  const visibleTracks = currentPlaylist ? activeTracks.filter((track) => currentPlaylist.trackIds.includes(track.id)) : page === 'Search' ? searchResults : activeTracks
   return <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'} ${panelOpen ? 'now-playing-open' : ''}`} style={appStyle}>
     <aside className="sidebar" aria-label="Main navigation">
       <div className="brand-row"><button className="wordmark" onClick={() => openPage('Home')}>ZINX<span>•</span></button><button className="icon-button collapse-button" aria-label="Collapse sidebar" onClick={() => setSidebarOpen(false)}><Icon name="library" /></button></div>
@@ -70,28 +173,36 @@ export default function App() {
         <NavItem icon="library" label="Your Library" active={page === 'Your Library' || Boolean(currentPlaylist)} onClick={() => openPage('Your Library')} />
       </nav>
       <div className="library-heading"><span className="eyebrow">Your collection</span><button className="icon-button small-button" aria-label="Create playlist" onClick={() => openPage('Your Library')}><Icon name="plus" size={17} /></button></div>
-      <div className="playlist-list">{playlists.map((playlist, index) => <button className={`playlist-link ${playlistPage === playlist.id ? 'selected-playlist' : ''}`} key={playlist.id} onClick={() => { setPage('Your Library'); setPlaylistPage(playlist.id) }}><span className={`playlist-mark mark-${index + 1}`}>{playlist.name.slice(0, 1)}</span><span>{playlist.name}</span></button>)}</div>
+      <div className="playlist-list">{displayPlaylists.map((playlist, index) => <button className={`playlist-link ${playlistPage === playlist.id ? 'selected-playlist' : ''}`} key={playlist.id} onClick={() => { setPage('Your Library'); setPlaylistPage(playlist.id) }}><span className={`playlist-mark mark-${index + 1}`}>{playlist.name.slice(0, 1)}</span><span>{playlist.name}</span></button>)}</div>
       <div className="sidebar-footnote"><span className="status-dot" />Local library ready</div>
     </aside>
 
     <main className="main-area"><header className="topbar"><div className="history-controls">{!sidebarOpen && <button className="icon-button restore-sidebar" aria-label="Expand sidebar" onClick={() => setSidebarOpen(true)}><Icon name="library" /></button>}<button className="round-button" aria-label="Go back" onClick={() => openPage('Home')}><Icon name="back" size={18} /></button><button className="round-button" aria-label="Go forward" onClick={() => openPage('Search')}><Icon name="forward" size={18} /></button></div><div className="topbar-right"><span className="local-badge"><span />Local mode</span><button className="profile-button" aria-label="ZINX profile">Z</button></div></header>
       <div className="content-scroll">
-        {page === 'Home' && !currentPlaylist && <><section className="welcome-block"><div className="welcome-copy"><p className="kicker">YOUR SOUND, YOUR SPACE</p><h1>Good evening</h1><p className="welcome-subtitle">A quieter place for all the things you listen to.</p></div><div className="welcome-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-core"><span>Z</span></div><div className="art-glint glint-one" /><div className="art-glint glint-two" /></div></section>
+        {libraryNotice && localTracks.length > 0 && <div className="library-notice" role="status"><span>{libraryNotice}</span><button onClick={() => setLibraryNotice('')} aria-label="Dismiss notice"><Icon name="close" size={15} /></button></div>}
+        {page === 'Home' && !currentPlaylist && (desktop && libraryReady && !activeTracks.length ? <><PageIntro kicker="YOUR LOCAL LIBRARY" title="Your music starts here" subtitle="Choose a folder to add the music stored on this device." /><EmptyState title="Your library is empty" copy={libraryNotice || 'Add a music folder to discover supported audio files.'} actionLabel="Add Music Folder" onAction={addMusicFolder} /></> : desktop && !libraryReady ? <EmptyState title="Loading your library" copy="Checking the folders you selected." /> : <><section className="welcome-block"><div className="welcome-copy"><p className="kicker">YOUR SOUND, YOUR SPACE</p><h1>Good evening</h1><p className="welcome-subtitle">A quieter place for all the things you listen to.</p></div><div className="welcome-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-core"><span>Z</span></div><div className="art-glint glint-one" /><div className="art-glint glint-two" /></div></section>
           <section className="quick-grid" aria-label="Your library shortcuts">{[['Liked tracks', `${liked.length} saved songs`, 'liked'], ['Recently played', 'Pick up where you left off', 'recent'], ['Made for you', 'A mix from your collection', 'mix']].map(([title, sub, kind]) => <button className={`quick-card quick-${kind}`} key={title} onClick={() => kind === 'liked' ? openPage('Your Library') : playTrack(tracks.find((t) => t.id === recent[0]) ?? tracks[0])}><span className="quick-art">{kind === 'liked' ? <Icon name="heart" size={21} /> : kind === 'recent' ? <Icon name="clock" size={21} /> : <span className="quick-spark">✳</span>}</span><span className="quick-copy"><strong>{title}</strong><small>{sub}</small></span><span className="quick-play"><Icon name="play" size={17} /></span></button>)}</section>
-          <AlbumSection title="Recently played" subtitle="BACK IN YOUR ROTATION" items={recent.map((id) => tracks.find((track) => track.id === id)?.album).filter((album): album is NonNullable<typeof album> => Boolean(album)).filter((album, index, list) => list.findIndex((item) => item.id === album.id) === index)} onAlbum={(album) => { const track = tracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
-          <AlbumSection title="Made for your library" subtitle="A PLACE TO BEGIN" items={albums.slice(0, 4)} onAlbum={(album) => { const track = tracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
-          <section className="section-block"><div className="section-heading"><div><p className="kicker">YOUR MIXES</p><h2>Playlists</h2></div><button className="text-button" onClick={() => openPage('Your Library')}>See all <Icon name="chevron" size={15} /></button></div><div className="album-grid">{playlists.map((item, i) => <button className="album-card" key={item.id} onClick={() => { setPage('Your Library'); setPlaylistPage(item.id) }}><Cover album={albums[i]} /><strong>{item.name}</strong><small>{item.description}</small></button>)}</div></section>
+          <AlbumSection title="Recently played" subtitle="BACK IN YOUR ROTATION" items={recent.map((id) => activeTracks.find((track) => track.id === id)?.album).filter((album): album is NonNullable<typeof album> => Boolean(album)).filter((album, index, list) => list.findIndex((item) => item.id === album.id) === index)} onAlbum={(album) => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
+          <AlbumSection title="Made for your library" subtitle="A PLACE TO BEGIN" items={activeAlbums.slice(0, 4)} onAlbum={(album) => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
+          {displayPlaylists.length > 0 && <section className="section-block"><div className="section-heading"><div><p className="kicker">YOUR MIXES</p><h2>Playlists</h2></div><button className="text-button" onClick={() => openPage('Your Library')}>See all <Icon name="chevron" size={15} /></button></div><div className="album-grid">{displayPlaylists.map((item, i) => <button className="album-card" key={item.id} onClick={() => { setPage('Your Library'); setPlaylistPage(item.id) }}><Cover album={activeAlbums[i]} /><strong>{item.name}</strong><small>{item.description}</small></button>)}</div></section>}
+        </>)}
+        {page === 'Search' && <><PageIntro kicker="FIND YOUR NEXT LISTEN" title="Search" subtitle="Explore songs and albums in your library." /><label className="search-box"><Icon name="search" size={20} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="What do you want to listen to?" /><kbd>⌘ K</kbd></label><section className="section-block results-block"><div className="section-heading"><div><p className="kicker">{query ? 'IN YOUR LIBRARY' : 'A FEW IDEAS'}</p><h2>{query ? `Results for “${query}”` : 'Popular right now'}</h2></div><span className="result-count">{searchResults.length} tracks</span></div>{searchResults.length ? <TrackTable items={searchResults} selected={selected?.id} onPlay={playTrack} /> : <EmptyState title={activeTracks.length ? 'No matches yet' : 'Your library is empty'} copy={activeTracks.length ? 'Try another song, artist, or album.' : 'Add a local folder to start searching your music.'} actionLabel={desktop && !activeTracks.length ? 'Add Music Folder' : undefined} onAction={addMusicFolder} />}</section></>}
+        {page === 'Your Library' && <><PageIntro kicker="KEPT CLOSE" title={pageTitle()} subtitle={currentPlaylist?.description ?? 'Your saved albums, artists, and playlists in one place.'} />
+          <div className="library-toolbar"><div className="filter-chips">{(['All', 'Albums', 'Playlists', 'Artists'] as const).map((filter) => <button className={`chip ${libraryFilter === filter ? 'chip-active' : ''}`} key={filter} onClick={() => setLibraryFilter(filter)}>{filter}</button>)}</div><div className="library-actions"><label className="sort-select"><span>Sort</span><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option>Recently added</option><option>Alphabetical</option></select></label>{desktop && <><button className="chip" onClick={rescanFolders}>Rescan folders</button><button className="chip chip-active" onClick={addMusicFolder}>Add folder</button></>}</div></div>
+          {currentPlaylist ? <section className="section-block"><TrackTable items={visibleTracks} selected={selected?.id} onPlay={playTrack} /></section>
+            : libraryFilter === 'Playlists' ? displayPlaylists.length ? <div className="album-grid library-albums">{displayPlaylists.map((item, i) => <button className="album-card" key={item.id} onClick={() => setPlaylistPage(item.id)}><Cover album={activeAlbums[i]} /><strong>{item.name}</strong><small>Playlist · {item.trackIds.length} tracks</small></button>)}</div> : <EmptyState title="No playlists yet" copy="Local playlists will be available in a later library update." />
+              : libraryFilter === 'Artists' ? <div className="album-grid library-albums">{activeAlbums.map((album) => <button className="album-card artist-card" key={album.id} onClick={() => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }}><span className="artist-avatar" style={{ '--cover': album.palette } as CSSProperties}>{album.artists[0].name[0]}</span><strong>{album.artists[0].name}</strong><small>Artist</small></button>)}</div>
+                : libraryFilter === 'Albums' ? <div className="album-grid library-albums">{(sort === 'Alphabetical' ? [...activeAlbums].sort((a, b) => a.title.localeCompare(b.title)) : activeAlbums).map((album) => <button className="album-card" key={album.id} onClick={() => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }}><Cover album={album as MockAlbum} /><strong>{album.title}</strong><small>Album · {album.artists[0].name}</small></button>)}</div>
+                  : visibleTracks.length ? <TrackTable items={sort === 'Alphabetical' ? [...visibleTracks].sort((a, b) => a.title.localeCompare(b.title)) : visibleTracks} selected={selected?.id} onPlay={playTrack} /> : <EmptyState title="Your library is empty" copy="Add a music folder to bring in your local tracks." actionLabel="Add Music Folder" onAction={addMusicFolder} />}
         </>}
-        {page === 'Search' && <><PageIntro kicker="FIND YOUR NEXT LISTEN" title="Search" subtitle="Explore songs and albums in your library." /><label className="search-box"><Icon name="search" size={20} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="What do you want to listen to?" /><kbd>⌘ K</kbd></label><section className="section-block results-block"><div className="section-heading"><div><p className="kicker">{query ? 'IN YOUR LIBRARY' : 'A FEW IDEAS'}</p><h2>{query ? `Results for “${query}”` : 'Popular right now'}</h2></div><span className="result-count">{searchResults.length} tracks</span></div>{searchResults.length ? <TrackTable items={searchResults} selected={selected?.id} onPlay={playTrack} /> : <EmptyState title="No matches yet" copy="Try another song, artist, or album." />}</section></>}
-        {page === 'Your Library' && <><PageIntro kicker="KEPT CLOSE" title={pageTitle()} subtitle={currentPlaylist?.description ?? 'Your saved albums, artists, and playlists in one place.'} /><div className="library-toolbar"><div className="filter-chips">{(['All', 'Albums', 'Playlists', 'Artists'] as const).map((filter) => <button className={`chip ${libraryFilter === filter ? 'chip-active' : ''}`} key={filter} onClick={() => setLibraryFilter(filter)}>{filter}</button>)}</div><label className="sort-select"><span>Sort</span><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option>Recently added</option><option>Alphabetical</option></select></label></div>{currentPlaylist ? <section className="section-block"><TrackTable items={visibleTracks} selected={selected?.id} onPlay={playTrack} /></section> : libraryFilter === 'Playlists' ? <div className="album-grid library-albums">{playlists.map((item, i) => <button className="album-card" key={item.id} onClick={() => setPlaylistPage(item.id)}><Cover album={albums[i]} /><strong>{item.name}</strong><small>Playlist · {item.trackIds.length} tracks</small></button>)}</div> : libraryFilter === 'Artists' ? <div className="album-grid library-albums">{albums.map((album) => <button className="album-card artist-card" key={album.id} onClick={() => { const track = tracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }}><span className="artist-avatar" style={{ '--cover': album.palette } as CSSProperties}>{album.artists[0].name[0]}</span><strong>{album.artists[0].name}</strong><small>Artist</small></button>)}</div> : <div className="album-grid library-albums">{(sort === 'Alphabetical' ? [...albums].sort((a, b) => a.title.localeCompare(b.title)) : albums).map((album) => <button className="album-card" key={album.id} onClick={() => { const track = tracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }}><Cover album={album} /><strong>{album.title}</strong><small>Album · {album.artists[0].name}</small></button>)}</div>}</>}
       </div>
     </main>
 
     {panelOpen && <aside className="now-playing-panel"><div className="panel-heading"><span className="eyebrow">Now playing</span><button className="icon-button" aria-label="Close now playing panel" onClick={() => setPanelOpen(false)}><Icon name="close" /></button></div>{selected ? <><div className="panel-art"><Cover album={selectedAlbum} large /></div><div className="panel-track"><div><h2>{selected.title}</h2><p>{selected.artists.map((a) => a.name).join(', ')}</p></div><button className={`icon-button ${liked.includes(selected.id) ? 'is-active' : ''}`} aria-label="Like track" onClick={() => setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" /></button></div><div className="panel-album"><p className="kicker">FROM THE ALBUM</p><div className="panel-album-row"><Cover album={selectedAlbum} /><div><strong>{selectedAlbum.title}</strong><small>{selectedAlbum.releaseDate} · Album</small></div></div></div><div className="panel-message"><Icon name="music" size={18} /><span>Playing from your local collection</span></div></> : <EmptyState title="Nothing playing" copy="Choose a track to get started." />}</aside>}
 
     <footer className="playback-dock"><div className="track-summary">{selected ? <Cover album={selectedAlbum} mini /> : <div className="mini-art"><Icon name="music" size={19} /></div>}<div className="track-copy"><strong>{selected?.title ?? 'No track selected'}</strong><span>{selected?.artists.map((a) => a.name).join(', ') ?? 'Your music will show up here'}</span></div><button className={`icon-button save-button ${selected && liked.includes(selected.id) ? 'is-active' : ''}`} aria-label={selected && liked.includes(selected.id) ? 'Unlike track' : 'Like track'} onClick={() => selected && setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" size={18} /></button></div>
-      <div className="player-center"><div className="transport-controls"><button className={`icon-button subtle-control ${shuffle ? 'is-active' : ''}`} aria-label="Toggle shuffle" onClick={() => setShuffle((value) => !value)}><Icon name="shuffle" size={17} /></button><button className="icon-button subtle-control" aria-label="Previous track" onClick={() => stepTrack(-1)}><Icon name="previous" size={18} /></button><button className="play-button" aria-label={playing ? 'Pause' : 'Play'} onClick={() => selected && setPlaying((value) => !value)}><Icon name={playing ? 'pause' : 'play'} size={17} /></button><button className="icon-button subtle-control" aria-label="Next track" onClick={() => stepTrack(1)}><Icon name="next" size={18} /></button><button className={`icon-button subtle-control ${repeat ? 'is-active' : ''}`} aria-label={`Repeat ${['off', 'all', 'one'][repeat]}`} onClick={() => setRepeat((value) => (value + 1) % 3 as 0 | 1 | 2)}><Icon name="repeat" size={17} /><span className="repeat-mark">{repeat === 2 ? '1' : ''}</span></button></div><div className="timeline"><span>{formatTime(progress)}</span><input aria-label="Playback position" type="range" min="0" max={selected ? Math.max(1, selected.durationMs / 1000) : 100} value={progress} onChange={(event) => setProgress(Number(event.target.value))} style={{ '--range-progress': `${selected ? progress / (selected.durationMs / 1000) * 100 : 0}%` } as CSSProperties} /><span>{selected ? formatTime(Math.floor(selected.durationMs / 1000)) : '0:00'}</span></div></div>
-      <div className="dock-tools"><button className={`icon-button subtle-control ${panelOpen ? 'is-active' : ''}`} aria-label={panelOpen ? 'Hide now playing panel' : 'Show now playing panel'} onClick={() => setPanelOpen((open) => !open)}><Icon name="queue" size={18} /></button><Icon name="volume" size={18} /><input className="volume-slider" aria-label="Volume" type="range" min="0" max="100" value={volume} onChange={(event) => setVolume(Number(event.target.value))} style={{ '--range-progress': `${volume}%` } as CSSProperties} /></div>
+      <div className="player-center"><div className="transport-controls"><button className={`icon-button subtle-control ${shuffle ? 'is-active' : ''}`} aria-label="Toggle shuffle" onClick={() => setShuffle((value) => !value)}><Icon name="shuffle" size={17} /></button><button className="icon-button subtle-control" aria-label="Previous track" onClick={() => stepTrack(-1)}><Icon name="previous" size={18} /></button><button className="play-button" aria-label={playing ? 'Pause' : 'Play'} onClick={() => { if (!selected) return; if (engine) { if (playing) engine.pause(); else void engine.play() } else setPlaying((value) => !value) }}><Icon name={playing ? 'pause' : 'play'} size={17} /></button><button className="icon-button subtle-control" aria-label="Next track" onClick={() => stepTrack(1)}><Icon name="next" size={18} /></button><button className={`icon-button subtle-control ${repeat ? 'is-active' : ''}`} aria-label={`Repeat ${['off', 'all', 'one'][repeat]}`} onClick={() => setRepeat((value) => (value + 1) % 3 as 0 | 1 | 2)}><Icon name="repeat" size={17} /><span className="repeat-mark">{repeat === 2 ? '1' : ''}</span></button></div><div className="timeline"><span>{formatTime(progress)}</span><input aria-label="Playback position" type="range" min="0" max={Math.max(1, duration)} value={Math.min(progress, Math.max(1, duration))} onChange={(event) => { const position = Number(event.target.value); setProgress(position); engine?.seek(position) }} style={{ '--range-progress': `${duration ? progress / duration * 100 : 0}%` } as CSSProperties} /><span>{formatTime(Math.floor(duration))}</span></div></div>
+      <div className="dock-tools"><button className={`icon-button subtle-control ${panelOpen ? 'is-active' : ''}`} aria-label={panelOpen ? 'Hide now playing panel' : 'Show now playing panel'} onClick={() => setPanelOpen((open) => !open)}><Icon name="queue" size={18} /></button><button className={`icon-button subtle-control ${muted ? 'is-active' : ''}`} aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted((value) => !value)}><Icon name="volume" size={18} /></button><input className="volume-slider" aria-label="Volume" type="range" min="0" max="100" value={volume} onChange={(event) => { setVolume(Number(event.target.value)); if (muted) setMuted(false) }} style={{ '--range-progress': `${volume}%` } as CSSProperties} /></div>
     </footer>
   </div>
 }
@@ -99,7 +210,8 @@ export default function App() {
 function NavItem({ icon, label, active, onClick }: { icon: IconName; label: string; active: boolean; onClick: () => void }) { return <button className={`nav-item ${active ? 'active' : ''}`} onClick={onClick}><Icon name={icon} /><span>{label}</span>{active && <span className="nav-indicator" />}</button> }
 function PageIntro({ kicker, title, subtitle }: { kicker: string; title: string; subtitle: string }) { return <section className="page-intro"><p className="kicker">{kicker}</p><h1>{title}</h1><p>{subtitle}</p></section> }
 function AlbumSection({ title, subtitle, items, onAlbum }: { title: string; subtitle: string; items: Album[]; onAlbum: (album: Album) => void }) { return <section className="section-block"><div className="section-heading"><div><p className="kicker">{subtitle}</p><h2>{title}</h2></div><button className="text-button">See all <Icon name="chevron" size={15} /></button></div><div className="album-grid">{items.slice(0, 6).map((raw) => { const album = raw as MockAlbum; return <button className="album-card" key={album.id} onClick={() => onAlbum(album)}><Cover album={album} /><strong>{album.title}</strong><small>{album.artists[0].name} · Album</small></button> })}</div></section> }
-function Cover({ album, large = false, mini = false }: { album?: MockAlbum; large?: boolean; mini?: boolean }) { return <span className={`cover-art ${large ? 'cover-large' : ''} ${mini ? 'cover-mini' : ''}`} style={{ '--cover': album?.palette ?? '#66717f' } as CSSProperties}><span className="cover-orbit" /><span className="cover-core">{album?.title.slice(0, 1) ?? 'Z'}</span>{!mini && <span className="cover-stamp">ZINX · {album?.releaseDate ?? 'LOCAL'}</span>}</span> }
+function Cover({ album, large = false, mini = false }: { album?: Album; large?: boolean; mini?: boolean }) { return <span className={`cover-art ${large ? 'cover-large' : ''} ${mini ? 'cover-mini' : ''}`} style={{ '--cover': 'palette' in (album ?? {}) ? String((album as MockAlbum).palette) : albumPalette(album?.id ?? '') } as CSSProperties}>{album?.artworkUrl && <img className="embedded-cover" src={album.artworkUrl} alt="" draggable={false} />}<span className="cover-orbit" /><span className="cover-core">{album?.title.slice(0, 1) ?? 'Z'}</span>{!mini && <span className="cover-stamp">ZINX · {('releaseDate' in (album ?? {}) ? (album as MockAlbum).releaseDate : undefined) ?? 'LOCAL'}</span>}</span> }
 function TrackTable({ items, selected, onPlay }: { items: Track[]; selected?: string; onPlay: (track: Track) => void }) { return <div className="track-table"><div className="track-row table-head"><span>#</span><span>Title</span><span>Album</span><span><Icon name="clock" size={14} /></span></div>{items.map((track, index) => <button className={`track-row ${selected === track.id ? 'track-selected' : ''}`} key={track.id} onDoubleClick={() => onPlay(track)} onClick={() => onPlay(track)}><span className="track-number">{selected === track.id ? <span className="playing-bars"><i /><i /><i /></span> : String(index + 1).padStart(2, '0')}</span><span className="track-main"><Cover album={track.album as MockAlbum} mini /><span><strong>{track.title}</strong><small>{track.artists.map((a) => a.name).join(', ')}</small></span></span><span className="track-album-name">{track.album?.title}</span><span className="track-duration">{formatTime(Math.floor(track.durationMs / 1000))}</span></button>)}</div> }
-function EmptyState({ title, copy }: { title: string; copy: string }) { return <div className="empty-state"><span><Icon name="disc" size={23} /></span><strong>{title}</strong><p>{copy}</p></div> }
+function EmptyState({ title, copy, actionLabel, onAction }: { title: string; copy: string; actionLabel?: string; onAction?: () => void }) { return <div className="empty-state"><span><Icon name="disc" size={23} /></span><strong>{title}</strong><p>{copy}</p>{actionLabel && onAction && <button className="empty-action" onClick={onAction}><Icon name="plus" size={15} />{actionLabel}</button>}</div> }
 function formatTime(seconds: number) { return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` }
+function albumPalette(seed: string) { const colors = ['#6d83a5', '#bd8b6d', '#628b83', '#9b7187', '#b79b5e', '#668c68']; let value = 0; for (let index = 0; index < seed.length; index += 1) value = (value * 31 + seed.charCodeAt(index)) >>> 0; return colors[value % colors.length] }

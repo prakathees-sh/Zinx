@@ -20,6 +20,7 @@ export interface Track {
   durationMs: number
   sourceId: string
   artworkUrl?: string
+  audioUrl?: string
 }
 
 export interface Playlist {
