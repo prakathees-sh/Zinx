@@ -171,11 +171,16 @@ app.whenReady().then(async () => {
   ipcMain.handle('library:add-folder', (event) => selectAndScan(BrowserWindow.fromWebContents(event.sender), stored.preferences))
   ipcMain.handle('library:rescan', () => scanLibrary(stored.preferences))
   ipcMain.handle('preferences:save', async (_event, value) => {
+    const next = value && typeof value === 'object' ? value : {}
+    const numericVolume = typeof next.volume === 'number' ? next.volume : Number.NaN
+    const numericPosition = typeof next.position === 'number' ? next.position : Number.NaN
     stored.preferences = {
-      volume: Math.max(0, Math.min(100, Number(value?.volume) || 0)), muted: Boolean(value?.muted), shuffle: Boolean(value?.shuffle),
-      repeat: [0, 1, 2].includes(value?.repeat) ? value.repeat : 0,
-      currentTrackId: typeof value?.currentTrackId === 'string' ? value.currentTrackId : null,
-      position: Math.max(0, Number(value?.position) || 0),
+      volume: Number.isFinite(numericVolume) ? Math.max(0, Math.min(100, numericVolume)) : stored.preferences.volume,
+      muted: typeof next.muted === 'boolean' ? next.muted : stored.preferences.muted,
+      shuffle: typeof next.shuffle === 'boolean' ? next.shuffle : stored.preferences.shuffle,
+      repeat: [0, 1, 2].includes(next.repeat) ? next.repeat : stored.preferences.repeat,
+      currentTrackId: typeof next.currentTrackId === 'string' || next.currentTrackId === null ? next.currentTrackId : stored.preferences.currentTrackId,
+      position: Number.isFinite(numericPosition) ? Math.max(0, numericPosition) : stored.preferences.position,
     }
     await writeStore(stored.preferences)
   })

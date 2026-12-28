@@ -46,6 +46,7 @@ export default function App() {
   const trackRef = useRef(selected)
   const tracksRef = useRef<Track[]>(desktop ? [] : tracks)
   const progressRef = useRef(progress)
+  const disposeTimer = useRef<number | null>(null)
 
   const activeTracks = desktop ? localTracks : tracks
   const activeAlbums = useMemo(() => {
@@ -57,7 +58,10 @@ export default function App() {
   const displayPlaylists = desktop ? [] : playlists
 
   useEffect(() => {
-    if (engine) return engine.subscribe((state) => { setProgress(state.currentTime); progressRef.current = state.currentTime; setDuration(state.duration); setPlaying(state.playing); if (state.error) setLibraryNotice(state.error) })
+    if (engine) {
+      const unsubscribe = engine.subscribe((state) => { setProgress(state.currentTime); progressRef.current = state.currentTime; setDuration(state.duration); setPlaying(state.playing); if (state.error) setLibraryNotice(state.error) })
+      return unsubscribe
+    }
     if (!playing || !selected) return
     const timer = window.setInterval(() => setProgress((value) => {
       if (value + 1 >= selected.durationMs / 1000) { setPlaying(false); return selected.durationMs / 1000 }
@@ -65,6 +69,12 @@ export default function App() {
     }), 1000)
     return () => window.clearInterval(timer)
   }, [engine, playing, selected])
+
+  useEffect(() => {
+    if (!engine) return
+    if (disposeTimer.current !== null) window.clearTimeout(disposeTimer.current)
+    return () => { disposeTimer.current = window.setTimeout(() => engine.dispose(), 0) }
+  }, [engine])
 
   useEffect(() => {
     repeatRef.current = repeat; shuffleRef.current = shuffle; trackRef.current = selected; tracksRef.current = activeTracks; progressRef.current = progress
@@ -133,7 +143,7 @@ export default function App() {
     setVolume(snapshot.preferences.volume); setMuted(snapshot.preferences.muted); setShuffle(snapshot.preferences.shuffle); setRepeat(snapshot.preferences.repeat)
     const restored = snapshot.tracks.find((track) => track.id === snapshot.preferences.currentTrackId) ?? snapshot.tracks[0] ?? null
     setSelected(restored); setProgress(restored && restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0); setDuration(restored ? restored.durationMs / 1000 : 0)
-    if (engine && restored) { engine.load(restored); engine.seek(restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0) }
+    if (engine && restored) engine.load(restored, restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0)
     setPrefsLoaded(true)
     if (announce && !snapshot.notice) setLibraryNotice(`Library refreshed · ${snapshot.tracks.length} tracks`)
   }
@@ -150,8 +160,15 @@ export default function App() {
   }
 
   function playTrack(track: Track) {
-    if (engine) { if (track.id !== trackRef.current?.id) engine.load(track); else engine.seek(0); void engine.play() }
+    const playableTrack = activeTracks.find((candidate) => candidate.id === track.id)
+    if (!playableTrack) return
+    if (engine) {
+      if (!playableTrack.audioUrl?.startsWith('zinx-audio://') || !engine.load(playableTrack)) return
+      void engine.play()
+    }
+    trackRef.current = playableTrack
     setSelected(track); setProgress(0); setDuration(track.durationMs / 1000); setPlaying(true); setRecent((ids) => [track.id, ...ids.filter((id) => id !== track.id)].slice(0, 6))
+    if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: playableTrack.id, position: 0 })
   }
   function stepTrack(direction: number) {
     const pool = tracksRef.current
@@ -159,6 +176,26 @@ export default function App() {
     const index = Math.max(0, pool.findIndex((track) => track.id === trackRef.current?.id))
     const next = shuffleRef.current ? pool[Math.floor(Math.random() * pool.length)] : pool[(index + direction + pool.length) % pool.length]
     if (next) playTrack(next)
+  }
+  function togglePlayback() {
+    if (!selected) return
+    if (!engine) { setPlaying((value) => !value); return }
+    if (playing) {
+      engine.pause()
+      const position = engine.getSnapshot().currentTime
+      progressRef.current = position
+      if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected.id, position })
+    } else {
+      const playableTrack = activeTracks.find((track) => track.id === selected.id && track.audioUrl?.startsWith('zinx-audio://'))
+      if (!playableTrack) { setLibraryNotice('This track is no longer available in your local library.'); return }
+      void engine.play()
+    }
+  }
+  function seekPlayback(position: number) {
+    setProgress(position)
+    progressRef.current = position
+    engine?.seek(position)
+    if (desktop && selected) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected.id, position })
   }
   function openPage(next: Page) { setPlaylistPage(null); setPage(next) }
   function pageTitle() { return currentPlaylist?.name ?? page }
@@ -181,7 +218,7 @@ export default function App() {
       <div className="content-scroll">
         {libraryNotice && localTracks.length > 0 && <div className="library-notice" role="status"><span>{libraryNotice}</span><button onClick={() => setLibraryNotice('')} aria-label="Dismiss notice"><Icon name="close" size={15} /></button></div>}
         {page === 'Home' && !currentPlaylist && (desktop && libraryReady && !activeTracks.length ? <><PageIntro kicker="YOUR LOCAL LIBRARY" title="Your music starts here" subtitle="Choose a folder to add the music stored on this device." /><EmptyState title="Your library is empty" copy={libraryNotice || 'Add a music folder to discover supported audio files.'} actionLabel="Add Music Folder" onAction={addMusicFolder} /></> : desktop && !libraryReady ? <EmptyState title="Loading your library" copy="Checking the folders you selected." /> : <><section className="welcome-block"><div className="welcome-copy"><p className="kicker">YOUR SOUND, YOUR SPACE</p><h1>Good evening</h1><p className="welcome-subtitle">A quieter place for all the things you listen to.</p></div><div className="welcome-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-core"><span>Z</span></div><div className="art-glint glint-one" /><div className="art-glint glint-two" /></div></section>
-          <section className="quick-grid" aria-label="Your library shortcuts">{[['Liked tracks', `${liked.length} saved songs`, 'liked'], ['Recently played', 'Pick up where you left off', 'recent'], ['Made for you', 'A mix from your collection', 'mix']].map(([title, sub, kind]) => <button className={`quick-card quick-${kind}`} key={title} onClick={() => kind === 'liked' ? openPage('Your Library') : playTrack(tracks.find((t) => t.id === recent[0]) ?? tracks[0])}><span className="quick-art">{kind === 'liked' ? <Icon name="heart" size={21} /> : kind === 'recent' ? <Icon name="clock" size={21} /> : <span className="quick-spark">✳</span>}</span><span className="quick-copy"><strong>{title}</strong><small>{sub}</small></span><span className="quick-play"><Icon name="play" size={17} /></span></button>)}</section>
+          <section className="quick-grid" aria-label="Your library shortcuts">{[['Liked tracks', `${liked.length} saved songs`, 'liked'], ['Recently played', 'Pick up where you left off', 'recent'], ['Made for you', 'A mix from your collection', 'mix']].map(([title, sub, kind]) => <button className={`quick-card quick-${kind}`} key={title} onClick={() => kind === 'liked' ? openPage('Your Library') : playTrack(activeTracks.find((t) => t.id === recent[0]) ?? activeTracks[0])}><span className="quick-art">{kind === 'liked' ? <Icon name="heart" size={21} /> : kind === 'recent' ? <Icon name="clock" size={21} /> : <span className="quick-spark">✳</span>}</span><span className="quick-copy"><strong>{title}</strong><small>{sub}</small></span><span className="quick-play"><Icon name="play" size={17} /></span></button>)}</section>
           <AlbumSection title="Recently played" subtitle="BACK IN YOUR ROTATION" items={recent.map((id) => activeTracks.find((track) => track.id === id)?.album).filter((album): album is NonNullable<typeof album> => Boolean(album)).filter((album, index, list) => list.findIndex((item) => item.id === album.id) === index)} onAlbum={(album) => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
           <AlbumSection title="Made for your library" subtitle="A PLACE TO BEGIN" items={activeAlbums.slice(0, 4)} onAlbum={(album) => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
           {displayPlaylists.length > 0 && <section className="section-block"><div className="section-heading"><div><p className="kicker">YOUR MIXES</p><h2>Playlists</h2></div><button className="text-button" onClick={() => openPage('Your Library')}>See all <Icon name="chevron" size={15} /></button></div><div className="album-grid">{displayPlaylists.map((item, i) => <button className="album-card" key={item.id} onClick={() => { setPage('Your Library'); setPlaylistPage(item.id) }}><Cover album={activeAlbums[i]} /><strong>{item.name}</strong><small>{item.description}</small></button>)}</div></section>}
@@ -201,7 +238,7 @@ export default function App() {
     {panelOpen && <aside className="now-playing-panel"><div className="panel-heading"><span className="eyebrow">Now playing</span><button className="icon-button" aria-label="Close now playing panel" onClick={() => setPanelOpen(false)}><Icon name="close" /></button></div>{selected ? <><div className="panel-art"><Cover album={selectedAlbum} large /></div><div className="panel-track"><div><h2>{selected.title}</h2><p>{selected.artists.map((a) => a.name).join(', ')}</p></div><button className={`icon-button ${liked.includes(selected.id) ? 'is-active' : ''}`} aria-label="Like track" onClick={() => setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" /></button></div><div className="panel-album"><p className="kicker">FROM THE ALBUM</p><div className="panel-album-row"><Cover album={selectedAlbum} /><div><strong>{selectedAlbum.title}</strong><small>{selectedAlbum.releaseDate} · Album</small></div></div></div><div className="panel-message"><Icon name="music" size={18} /><span>Playing from your local collection</span></div></> : <EmptyState title="Nothing playing" copy="Choose a track to get started." />}</aside>}
 
     <footer className="playback-dock"><div className="track-summary">{selected ? <Cover album={selectedAlbum} mini /> : <div className="mini-art"><Icon name="music" size={19} /></div>}<div className="track-copy"><strong>{selected?.title ?? 'No track selected'}</strong><span>{selected?.artists.map((a) => a.name).join(', ') ?? 'Your music will show up here'}</span></div><button className={`icon-button save-button ${selected && liked.includes(selected.id) ? 'is-active' : ''}`} aria-label={selected && liked.includes(selected.id) ? 'Unlike track' : 'Like track'} onClick={() => selected && setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" size={18} /></button></div>
-      <div className="player-center"><div className="transport-controls"><button className={`icon-button subtle-control ${shuffle ? 'is-active' : ''}`} aria-label="Toggle shuffle" onClick={() => setShuffle((value) => !value)}><Icon name="shuffle" size={17} /></button><button className="icon-button subtle-control" aria-label="Previous track" onClick={() => stepTrack(-1)}><Icon name="previous" size={18} /></button><button className="play-button" aria-label={playing ? 'Pause' : 'Play'} onClick={() => { if (!selected) return; if (engine) { if (playing) engine.pause(); else void engine.play() } else setPlaying((value) => !value) }}><Icon name={playing ? 'pause' : 'play'} size={17} /></button><button className="icon-button subtle-control" aria-label="Next track" onClick={() => stepTrack(1)}><Icon name="next" size={18} /></button><button className={`icon-button subtle-control ${repeat ? 'is-active' : ''}`} aria-label={`Repeat ${['off', 'all', 'one'][repeat]}`} onClick={() => setRepeat((value) => (value + 1) % 3 as 0 | 1 | 2)}><Icon name="repeat" size={17} /><span className="repeat-mark">{repeat === 2 ? '1' : ''}</span></button></div><div className="timeline"><span>{formatTime(progress)}</span><input aria-label="Playback position" type="range" min="0" max={Math.max(1, duration)} value={Math.min(progress, Math.max(1, duration))} onChange={(event) => { const position = Number(event.target.value); setProgress(position); engine?.seek(position) }} style={{ '--range-progress': `${duration ? progress / duration * 100 : 0}%` } as CSSProperties} /><span>{formatTime(Math.floor(duration))}</span></div></div>
+      <div className="player-center"><div className="transport-controls"><button className={`icon-button subtle-control ${shuffle ? 'is-active' : ''}`} aria-label="Toggle shuffle" onClick={() => setShuffle((value) => !value)}><Icon name="shuffle" size={17} /></button><button className="icon-button subtle-control" aria-label="Previous track" onClick={() => stepTrack(-1)}><Icon name="previous" size={18} /></button><button className="play-button" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback}><Icon name={playing ? 'pause' : 'play'} size={17} /></button><button className="icon-button subtle-control" aria-label="Next track" onClick={() => stepTrack(1)}><Icon name="next" size={18} /></button><button className={`icon-button subtle-control ${repeat ? 'is-active' : ''}`} aria-label={`Repeat ${['off', 'all', 'one'][repeat]}`} onClick={() => setRepeat((value) => (value + 1) % 3 as 0 | 1 | 2)}><Icon name="repeat" size={17} /><span className="repeat-mark">{repeat === 2 ? '1' : ''}</span></button></div><div className="timeline"><span>{formatTime(progress)}</span><input aria-label="Playback position" type="range" min="0" max={Math.max(1, duration)} value={Math.min(progress, Math.max(1, duration))} onChange={(event) => seekPlayback(Number(event.target.value))} style={{ '--range-progress': `${duration ? progress / duration * 100 : 0}%` } as CSSProperties} /><span>{formatTime(Math.floor(duration))}</span></div></div>
       <div className="dock-tools"><button className={`icon-button subtle-control ${panelOpen ? 'is-active' : ''}`} aria-label={panelOpen ? 'Hide now playing panel' : 'Show now playing panel'} onClick={() => setPanelOpen((open) => !open)}><Icon name="queue" size={18} /></button><button className={`icon-button subtle-control ${muted ? 'is-active' : ''}`} aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted((value) => !value)}><Icon name="volume" size={18} /></button><input className="volume-slider" aria-label="Volume" type="range" min="0" max="100" value={volume} onChange={(event) => { setVolume(Number(event.target.value)); if (muted) setMuted(false) }} style={{ '--range-progress': `${volume}%` } as CSSProperties} /></div>
     </footer>
   </div>
