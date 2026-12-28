@@ -66,10 +66,12 @@ function validatePreferences(value) {
 
 function contentSecurityPolicy(developmentOrigin) {
   const developmentConnect = developmentOrigin ? ` ${developmentOrigin} ws://127.0.0.1:5173` : ''
+  const developmentScripts = developmentOrigin ? " 'unsafe-inline'" : ''
+  const developmentStyles = developmentOrigin ? " 'unsafe-inline'" : ''
   return [
     "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self'",
+    `script-src 'self'${developmentScripts}`,
+    `style-src 'self'${developmentStyles}`,
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' zinx-art:",
     "media-src 'self' zinx-audio:",
