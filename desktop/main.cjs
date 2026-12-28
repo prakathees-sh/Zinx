@@ -1,23 +1,34 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, session } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
+const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateNoArguments, validatePreferences } = require('./security.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'zinx-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   { scheme: 'zinx-art', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ])
 
-const isDevelopment = Boolean(process.env.ZINX_DEV_SERVER_URL)
+const developmentUrl = (() => {
+  try {
+    const candidate = new URL(process.env.ZINX_DEV_SERVER_URL)
+    if (candidate.protocol !== 'http:' || candidate.hostname !== '127.0.0.1' || candidate.port !== '5173' || candidate.pathname !== '/' || candidate.search || candidate.hash || candidate.username || candidate.password) return null
+    return candidate
+  } catch { return null }
+})()
+const developmentOrigin = developmentUrl?.origin ?? null
+const isDevelopment = Boolean(developmentUrl)
+const productionFileUrl = pathToFileURL(path.join(__dirname, '../dist/index.html')).href
 const audioExtensions = new Set(['.mp3', '.wav', '.flac', '.ogg', '.m4a'])
 const parseMusic = import('music-metadata')
 const preferencesDefault = { volume: 68, muted: false, shuffle: false, repeat: 0, currentTrackId: null, position: 0 }
 let tracksById = new Map()
 let savedFolders = []
 let persistenceQueue = Promise.resolve()
+let mainWindow = null
 
 function getStorePath() { return path.join(app.getPath('userData'), 'zinx-library.json') }
 function getArtworkDirectory() { return path.join(app.getPath('userData'), 'artwork') }
@@ -141,14 +152,32 @@ async function selectAndScan(owner, preferences) {
 function createWindow() {
   const window = new BrowserWindow({
     width: 1440, height: 900, minWidth: 760, minHeight: 560, backgroundColor: '#111214', title: 'ZINX',
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+    },
   })
-  if (isDevelopment) window.loadURL(process.env.ZINX_DEV_SERVER_URL)
-  else window.loadFile(path.join(__dirname, '../dist/index.html'))
+  mainWindow = window
+  protectWebContents(window.webContents, developmentOrigin, productionFileUrl)
+  window.on('closed', () => { if (mainWindow === window) mainWindow = null })
+  if (isDevelopment) void window.loadURL(developmentUrl.href)
+  else void window.loadFile(path.join(__dirname, '../dist/index.html'))
 }
 
 app.whenReady().then(async () => {
   const stored = await readStore()
+  const policy = contentSecurityPolicy(developmentOrigin)
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.resourceType !== 'mainFrame') return callback({})
+    const responseHeaders = Object.fromEntries(Object.entries(details.responseHeaders ?? {}).filter(([name]) => name.toLowerCase() !== 'content-security-policy'))
+    responseHeaders['Content-Security-Policy'] = [policy]
+    callback({ responseHeaders })
+  })
   protocol.handle('zinx-audio', async (request) => {
     const id = new URL(request.url).pathname.slice(1)
     const track = tracksById.get(id)
@@ -167,11 +196,18 @@ app.whenReady().then(async () => {
     }
     catch { return new globalThis.Response(null, { status: 404 }) }
   })
-  ipcMain.handle('library:get', () => snapshot(stored.preferences))
-  ipcMain.handle('library:add-folder', (event) => selectAndScan(BrowserWindow.fromWebContents(event.sender), stored.preferences))
-  ipcMain.handle('library:rescan', () => scanLibrary(stored.preferences))
-  ipcMain.handle('preferences:save', async (_event, value) => {
-    const next = value && typeof value === 'object' ? value : {}
+  registerTrustedHandler(ipcMain, 'library:get', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => snapshot(stored.preferences))
+  registerTrustedHandler(ipcMain, 'library:add-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, (event) => {
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    if (!owner || owner.isDestroyed()) throw new Error('Request failed')
+    return selectAndScan(owner, stored.preferences)
+  })
+  registerTrustedHandler(ipcMain, 'library:rescan', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => scanLibrary(stored.preferences))
+  registerTrustedHandler(ipcMain, 'preferences:save', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1) throw new Error('Invalid request')
+    validatePreferences(args[0])
+  }, async (_event, value) => {
+    const next = value
     const numericVolume = typeof next.volume === 'number' ? next.volume : Number.NaN
     const numericPosition = typeof next.position === 'number' ? next.position : Number.NaN
     stored.preferences = {
