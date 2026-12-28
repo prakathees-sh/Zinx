@@ -6,6 +6,7 @@ const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
 const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateNoArguments, validatePreferences } = require('./security.cjs')
+const { STORE_VERSION, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'zinx-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -28,28 +29,30 @@ const preferencesDefault = { volume: 68, muted: false, shuffle: false, repeat: 0
 let tracksById = new Map()
 let savedFolders = []
 let persistenceQueue = Promise.resolve()
+let storePersistenceAllowed = true
 let mainWindow = null
 
 function getStorePath() { return path.join(app.getPath('userData'), 'zinx-library.json') }
 function getArtworkDirectory() { return path.join(app.getPath('userData'), 'artwork') }
 async function readStore() {
   try {
-    const stored = JSON.parse(await fs.readFile(getStorePath(), 'utf8'))
-    savedFolders = Array.isArray(stored.folders) ? stored.folders.filter((folder) => typeof folder === 'string') : []
-    tracksById = new Map((Array.isArray(stored.tracks) ? stored.tracks : []).filter((track) => track && typeof track.id === 'string').map((track) => [track.id, track]))
-    return { preferences: { ...preferencesDefault, ...(stored.preferences ?? {}) } }
+    const stored = await loadStoreFile(getStorePath(), preferencesDefault)
+    savedFolders = stored.folders
+    tracksById = new Map(stored.tracks.map((track) => [track.id, track]))
+    storePersistenceAllowed = !stored.readOnly
+    if (stored.recovered) console.warn('ZINX library store contained invalid data; valid records were recovered.')
+    if (stored.readOnly) console.warn(`ZINX library store version ${stored.unsupportedVersion} is unsupported; persistence is disabled to protect the existing store.`)
+    return { preferences: stored.preferences }
   } catch (error) {
-    if (error.code !== 'ENOENT') console.warn('ZINX library store could not be read:', error.message)
+    storePersistenceAllowed = false
+    console.warn('ZINX library store could not be read; persistence is disabled to protect the existing store:', error.message)
     return { preferences: { ...preferencesDefault } }
   }
 }
 function writeStore(preferences) {
+  if (!storePersistenceAllowed) return Promise.resolve()
   persistenceQueue = persistenceQueue.catch(() => {}).then(async () => {
-    const file = getStorePath()
-    const temporaryFile = `${file}.tmp`
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    await fs.writeFile(temporaryFile, JSON.stringify({ folders: savedFolders, tracks: [...tracksById.values()], preferences }, null, 2), 'utf8')
-    await fs.rename(temporaryFile, file)
+    await writeStoreAtomic(getStorePath(), { version: STORE_VERSION, folders: savedFolders, tracks: [...tracksById.values()], preferences })
   })
   return persistenceQueue
 }
@@ -145,7 +148,7 @@ async function scanLibrary(preferences) {
 async function selectAndScan(owner, preferences) {
   const result = await dialog.showOpenDialog(owner, { title: 'Add a music folder', properties: ['openDirectory', 'multiSelections'] })
   if (result.canceled || !result.filePaths.length) return null
-  savedFolders = [...new Set([...savedFolders, ...result.filePaths])]
+  savedFolders = normalizeFolderPaths([...savedFolders, ...result.filePaths])
   return scanLibrary(preferences)
 }
 
