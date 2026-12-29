@@ -1,3 +1,6 @@
+/* global module */
+const { ENTITY_TYPES, assertSourceEntityReference, isValidSourceId } = module.require('../library/sourceIdentity.cjs')
+
 const MUSIC_SOURCE_AVAILABILITY_STATUSES = Object.freeze(['loading', 'available', 'unavailable', 'failed'])
 
 const ERROR_MESSAGES = Object.freeze({
@@ -35,7 +38,7 @@ function isMusicSourceError(value) {
 
 function assertMusicSource(source) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('Music source must be an object')
-  if (typeof source.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(source.id)) throw new TypeError('Music source id must be a stable identifier')
+  if (!isValidSourceId(source.id)) throw new TypeError('Music source id must be a stable identifier')
   if (typeof source.name !== 'string' || !source.name.trim()) throw new TypeError('Music source name is required')
   if (!['local', 'authorized-service'].includes(source.kind)) throw new TypeError('Invalid music source kind')
   if (!source.capabilities || typeof source.capabilities !== 'object') throw new TypeError('Music source capabilities are required')
@@ -58,23 +61,29 @@ function assertMusicSource(source) {
   return source
 }
 
-function assertSourceTracks(source, tracks) {
-  if (!source || typeof source.id !== 'string') throw new TypeError('A valid music source is required')
-  if (!Array.isArray(tracks)) throw new TypeError('Music source tracks must be an array')
+function assertSourceEntities(source, entityType, entities) {
+  if (!source || !isValidSourceId(source.id)) throw new TypeError('A valid music source is required')
+  if (!ENTITY_TYPES.includes(entityType)) throw new TypeError('Invalid source entity type')
+  if (!Array.isArray(entities)) throw new TypeError('Music source entities must be an array')
   const ids = new Set()
-  for (const track of tracks) {
-    if (!track || typeof track !== 'object' || typeof track.id !== 'string' || !track.id.trim()) throw new TypeError('Every source track must have an id')
-    if (track.sourceId !== source.id) throw new TypeError('Track sourceId must match its music source')
-    if (ids.has(track.id)) throw new TypeError('Track ids must be unique within a music source')
-    ids.add(track.id)
+  for (const entity of entities) {
+    try { assertSourceEntityReference({ entityType, sourceId: source.id, id: entity?.id }) }
+    catch { throw new TypeError(`Every source ${entityType} must have a valid id`) }
+    if (entityType === 'track' && entity.sourceId !== source.id) throw new TypeError('Track sourceId must match its music source')
+    if (ids.has(entity.id)) throw new TypeError(`${entityType} ids must be unique within a music source`)
+    ids.add(entity.id)
   }
-  return tracks
+  return entities
 }
 
-/* global module */
+function assertSourceTracks(source, tracks) {
+  return assertSourceEntities(source, 'track', tracks)
+}
+
 module.exports = {
   MUSIC_SOURCE_AVAILABILITY_STATUSES,
   assertMusicSource,
+  assertSourceEntities,
   assertSourceTracks,
   createMusicSourceError,
   isMusicSourceAvailabilityStatus,

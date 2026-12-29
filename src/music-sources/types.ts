@@ -37,9 +37,10 @@ export interface MusicSourceStatusSnapshot {
  * A capability-based boundary for one explicitly registered source.
  *
  * `id` must be stable and unique across the application's registered sources.
- * Entity IDs only need to be unique within that source; consumers must use
- * `(source.id, entity.id)` as the cross-source identity. Returned tracks must
- * set `track.sourceId` to this source's `id`.
+ * Entity IDs only need to be unique within that source. Consumers should use
+ * `SourceEntityReference` (the pair `(source.id, entity.id)`) as cross-source
+ * identity. Entity type, source ID, and raw entity ID together define identity.
+ * Returned tracks must set `track.sourceId` to this source's `id`.
  *
  * An unsupported operation is represented by both a false capability and an
  * absent method. Implementations must not provide methods for unsupported
