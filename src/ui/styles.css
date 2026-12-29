@@ -159,3 +159,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .folder-partial,.folder-inaccessible { color: #e0b6a0; }
 .empty-action-secondary { color: #c6c7ca; border: 1px solid rgba(255,255,255,.12); background: transparent; }
 .empty-action:disabled,.chip:disabled { opacity: .5; cursor: wait; }
+.search-clear { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; color: #9a9ba0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.search-clear:hover { color: #f0f0f1; background: rgba(255,255,255,.07); }
+.track-row.track-selected { background: rgba(255,255,255,.055); }
+.track-row.track-playing .track-number { color: var(--accent); }
