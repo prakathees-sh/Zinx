@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { albums, playlists, recentlyPlayedIds, tracks } from '../library/mockData'
+import { searchTracks } from '../library/search.cjs'
 import type { MockAlbum } from '../library/mockData'
 import type { Album, Track } from '../library/types'
 import type { FolderAvailability, LibrarySnapshot, PlayerPreferences } from '../library/desktopBridge'
@@ -147,11 +148,7 @@ export default function App() {
   const selectedAlbum = (selected?.album as MockAlbum | undefined) ?? activeAlbums[0] ?? albums[0]
   const appStyle = { '--accent': accent, '--accent-soft': `${accent}28` } as CSSProperties
   const currentPlaylist = playlists.find((item) => item.id === playlistPage)
-  const searchResults = useMemo(() => {
-    const term = query.trim().toLowerCase()
-    if (!term) return activeTracks.slice(0, 12)
-    return activeTracks.filter((track) => `${track.title} ${track.artists.map((a) => a.name).join(' ')} ${track.album?.title ?? ''}`.toLowerCase().includes(term))
-  }, [query, activeTracks])
+  const searchResults = useMemo(() => searchTracks(activeTracks, query), [query, activeTracks])
 
   function applyLibrarySnapshot(snapshot: LibrarySnapshot, announce: boolean) {
     setLocalTracks(snapshot.tracks); setLibraryLoadState('loaded'); setFolderStatuses(snapshot.folderStatuses ?? [])
