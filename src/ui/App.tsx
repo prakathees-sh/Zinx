@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { albums, playlists, recentlyPlayedIds, tracks } from '../library/mockData'
+import { searchTracks } from '../library/search.cjs'
+import { activateTrackClick, getSearchKeyAction, getSearchPresentation } from '../library/searchExperience.cjs'
 import type { MockAlbum } from '../library/mockData'
 import type { Album, Track } from '../library/types'
-import type { LibrarySnapshot, PlayerPreferences } from '../library/desktopBridge'
+import type { FolderAvailability, LibrarySnapshot, PlayerPreferences } from '../library/desktopBridge'
+import { applyPlaybackSnapshot, getAudioSourceError } from '../library/playbackLifecycle.cjs'
+import { canStartLibraryOperation, getLibraryMessages, getLibraryOperationFeedback, getLibraryViewState } from '../library/libraryViewState.cjs'
 import { AudioEngine } from '../player/AudioEngine'
 
 type Page = 'Home' | 'Search' | 'Your Library'
@@ -23,6 +27,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const searchFocusRequestedRef = useRef(false)
   const [selected, setSelected] = useState<Track | null>(desktop ? null : tracks[0])
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -36,8 +42,13 @@ export default function App() {
   const [playlistPage, setPlaylistPage] = useState<string | null>(null)
   const [recent, setRecent] = useState<string[]>(desktop ? [] : recentlyPlayedIds)
   const [localTracks, setLocalTracks] = useState<Track[]>([])
-  const [libraryReady, setLibraryReady] = useState(!desktop)
+  const [libraryLoadState, setLibraryLoadState] = useState<'loading' | 'loaded' | 'failed'>(desktop ? 'loading' : 'loaded')
+  const [pendingOperation, setPendingOperation] = useState<'loading' | 'scanning' | 'adding' | null>(desktop ? 'loading' : null)
+  const pendingOperationRef = useRef<'loading' | 'scanning' | 'adding' | null>(desktop ? 'loading' : null)
+  const [folderStatuses, setFolderStatuses] = useState<FolderAvailability[]>([])
   const [libraryNotice, setLibraryNotice] = useState('')
+  const [libraryError, setLibraryError] = useState('')
+  const [playbackError, setPlaybackError] = useState('')
   const [muted, setMuted] = useState(false)
   const [accent, setAccent] = useState('#a7a9ae')
   const [prefsLoaded, setPrefsLoaded] = useState(!desktop)
@@ -59,7 +70,11 @@ export default function App() {
 
   useEffect(() => {
     if (engine) {
-      const unsubscribe = engine.subscribe((state) => { setProgress(state.currentTime); progressRef.current = state.currentTime; setDuration(state.duration); setPlaying(state.playing); if (state.error) setLibraryNotice(state.error) })
+      const unsubscribe = engine.subscribe((state) => {
+        setProgress(state.currentTime); progressRef.current = state.currentTime; setDuration(state.duration); setPlaying(state.playing)
+        if (state.error) setPlaybackError(state.error)
+        else if (state.playing) setPlaybackError('')
+      })
       return unsubscribe
     }
     if (!playing || !selected) return
@@ -69,6 +84,45 @@ export default function App() {
     }), 1000)
     return () => window.clearInterval(timer)
   }, [engine, playing, selected])
+
+  useEffect(() => {
+    function handleSearchKeys(event: KeyboardEvent) {
+      if (event.defaultPrevented) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      const targetIsEditable = Boolean(target && (target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]')))
+      const action = getSearchKeyAction({
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        isSearchPage: page === 'Search',
+        query,
+        targetIsEditable,
+        targetIsSearchInput: target === searchInputRef.current,
+      })
+      if (action === 'none') return
+      event.preventDefault()
+      if (action === 'focus-search') {
+        if (page === 'Search') searchInputRef.current?.focus()
+        else { searchFocusRequestedRef.current = true; setPage('Search') }
+      } else if (action === 'clear-query') {
+        setQuery('')
+        searchInputRef.current?.focus()
+      } else {
+        setPage('Home')
+      }
+    }
+    window.addEventListener('keydown', handleSearchKeys)
+    return () => window.removeEventListener('keydown', handleSearchKeys)
+  }, [page, query])
+
+  useEffect(() => {
+    if (page === 'Search' && searchFocusRequestedRef.current) {
+      searchFocusRequestedRef.current = false
+      searchInputRef.current?.focus()
+    }
+  }, [page])
 
   useEffect(() => {
     if (!engine) return
@@ -92,7 +146,11 @@ export default function App() {
   useEffect(() => {
     if (!desktop) return
     let active = true
-    desktop.getLibrary().then((snapshot) => { if (active) applyLibrarySnapshot(snapshot, false) }).catch(() => { if (active) { setLibraryReady(true); setLibraryNotice('The local library could not be loaded.') } })
+    desktop.getLibrary().then((snapshot) => { if (active) applyLibrarySnapshot(snapshot, false) }).catch(() => {
+      if (active) { setLibraryLoadState('failed'); setLibraryError('The local library could not be loaded. Try again or add a music folder.') }
+    }).finally(() => {
+      if (active) { pendingOperationRef.current = null; setPendingOperation(null) }
+    })
     return () => { active = false }
   }, [desktop])
 
@@ -132,39 +190,62 @@ export default function App() {
   const selectedAlbum = (selected?.album as MockAlbum | undefined) ?? activeAlbums[0] ?? albums[0]
   const appStyle = { '--accent': accent, '--accent-soft': `${accent}28` } as CSSProperties
   const currentPlaylist = playlists.find((item) => item.id === playlistPage)
-  const searchResults = useMemo(() => {
-    const term = query.trim().toLowerCase()
-    if (!term) return activeTracks.slice(0, 12)
-    return activeTracks.filter((track) => `${track.title} ${track.artists.map((a) => a.name).join(' ')} ${track.album?.title ?? ''}`.toLowerCase().includes(term))
-  }, [query, activeTracks])
+  const searchResults = useMemo(() => searchTracks(activeTracks, query), [query, activeTracks])
+  const searchPresentation = getSearchPresentation(query, searchResults.length)
 
   function applyLibrarySnapshot(snapshot: LibrarySnapshot, announce: boolean) {
-    setLocalTracks(snapshot.tracks); setLibraryReady(true); setLibraryNotice(snapshot.notice ?? '')
+    setLocalTracks(snapshot.tracks); setLibraryLoadState('loaded'); setFolderStatuses(snapshot.folderStatuses ?? [])
+    setLibraryError(''); setLibraryNotice(snapshot.notice ?? '')
     setVolume(snapshot.preferences.volume); setMuted(snapshot.preferences.muted); setShuffle(snapshot.preferences.shuffle); setRepeat(snapshot.preferences.repeat)
-    const restored = snapshot.tracks.find((track) => track.id === snapshot.preferences.currentTrackId) ?? snapshot.tracks[0] ?? null
-    setSelected(restored); setProgress(restored && restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0); setDuration(restored ? restored.durationMs / 1000 : 0)
-    if (engine && restored) engine.load(restored, restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0)
+    const activeSnapshot = engine?.getSnapshot()
+    const playback = applyPlaybackSnapshot(snapshot.tracks, snapshot.preferences, {
+      trackId: trackRef.current?.id ?? null,
+      position: activeSnapshot?.currentTime ?? progressRef.current,
+    }, engine)
+    const restored = playback.selected
+    trackRef.current = restored
+    const nextPosition = playback.action === 'preserve' ? activeSnapshot?.currentTime ?? playback.position : playback.position
+    setSelected(restored); setProgress(nextPosition); progressRef.current = nextPosition
+    setDuration(playback.action === 'preserve' && activeSnapshot?.duration ? activeSnapshot.duration : restored ? restored.durationMs / 1000 : 0)
+    void desktop?.savePreferences({ ...playback.preferences, position: nextPosition })
     setPrefsLoaded(true)
     if (announce && !snapshot.notice) setLibraryNotice(`Library refreshed · ${snapshot.tracks.length} tracks`)
   }
 
   async function addMusicFolder() {
-    if (!desktop) return
-    try { const snapshot = await desktop.addMusicFolder(); if (snapshot) applyLibrarySnapshot(snapshot, true) }
-    catch { setLibraryNotice('ZINX could not import that folder. Check its permissions and try again.') }
+    if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
+    pendingOperationRef.current = 'adding'; setPendingOperation('adding')
+    try {
+      const snapshot = await desktop.addMusicFolder()
+      if (snapshot) applyLibrarySnapshot(snapshot, true)
+    } catch { setLibraryError('ZINX could not add that folder. Check its permissions and try again.') }
+    finally { pendingOperationRef.current = null; setPendingOperation(null) }
   }
   async function rescanFolders() {
-    if (!desktop) return
+    if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
+    pendingOperationRef.current = 'scanning'; setPendingOperation('scanning')
     try { applyLibrarySnapshot(await desktop.rescanFolders(), true) }
-    catch { setLibraryNotice('The selected folders could not be rescanned.') }
+    catch { setLibraryError('The selected folders could not be rescanned. Your current library is still available.') }
+    finally { pendingOperationRef.current = null; setPendingOperation(null) }
+  }
+  async function retryLibraryLoad() {
+    if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
+    pendingOperationRef.current = 'loading'; setPendingOperation('loading'); setLibraryLoadState('loading'); setLibraryError('')
+    try { applyLibrarySnapshot(await desktop.getLibrary(), false) }
+    catch { setLibraryLoadState('failed'); setLibraryError('The local library could not be loaded. Try again or add a music folder.') }
+    finally { pendingOperationRef.current = null; setPendingOperation(null) }
   }
 
   function playTrack(track: Track) {
     const playableTrack = activeTracks.find((candidate) => candidate.id === track.id)
     if (!playableTrack) return
     if (engine) {
-      if (!playableTrack.audioUrl?.startsWith('zinx-audio://') || !engine.load(playableTrack)) return
+      const sourceError = getAudioSourceError(playableTrack.audioUrl)
+      if (sourceError) { setPlaybackError(sourceError); return }
+      if (!engine.load(playableTrack)) { setPlaybackError('This track could not be loaded.'); return }
       void engine.play()
+    } else {
+      setPlaybackError('')
     }
     trackRef.current = playableTrack
     setSelected(track); setProgress(0); setDuration(track.durationMs / 1000); setPlaying(true); setRecent((ids) => [track.id, ...ids.filter((id) => id !== track.id)].slice(0, 6))
@@ -187,7 +268,9 @@ export default function App() {
       if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected.id, position })
     } else {
       const playableTrack = activeTracks.find((track) => track.id === selected.id && track.audioUrl?.startsWith('zinx-audio://'))
-      if (!playableTrack) { setLibraryNotice('This track is no longer available in your local library.'); return }
+      if (!playableTrack) { setPlaybackError('This track is no longer available in your local library.'); return }
+      const sourceError = getAudioSourceError(playableTrack.audioUrl)
+      if (sourceError) { setPlaybackError(sourceError); return }
       void engine.play()
     }
   }
@@ -201,6 +284,10 @@ export default function App() {
   function pageTitle() { return currentPlaylist?.name ?? page }
 
   const visibleTracks = currentPlaylist ? activeTracks.filter((track) => currentPlaylist.trackIds.includes(track.id)) : page === 'Search' ? searchResults : activeTracks
+  const libraryViewState = getLibraryViewState(libraryLoadState, activeTracks.length, folderStatuses)
+  const needsLibraryPanel = desktop && (libraryViewState === 'loading' || libraryViewState === 'failed' || libraryViewState === 'empty' || (libraryViewState === 'partial' && activeTracks.length === 0))
+  const operationFeedback = getLibraryOperationFeedback(pendingOperation)
+  const messages = getLibraryMessages({ libraryError, playbackError, notice: libraryNotice })
   return <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'} ${panelOpen ? 'now-playing-open' : ''}`} style={appStyle}>
     <aside className="sidebar" aria-label="Main navigation">
       <div className="brand-row"><button className="wordmark" onClick={() => openPage('Home')}>ZINX<span>•</span></button><button className="icon-button collapse-button" aria-label="Collapse sidebar" onClick={() => setSidebarOpen(false)}><Icon name="library" /></button></div>
@@ -211,44 +298,64 @@ export default function App() {
       </nav>
       <div className="library-heading"><span className="eyebrow">Your collection</span><button className="icon-button small-button" aria-label="Create playlist" onClick={() => openPage('Your Library')}><Icon name="plus" size={17} /></button></div>
       <div className="playlist-list">{displayPlaylists.map((playlist, index) => <button className={`playlist-link ${playlistPage === playlist.id ? 'selected-playlist' : ''}`} key={playlist.id} onClick={() => { setPage('Your Library'); setPlaylistPage(playlist.id) }}><span className={`playlist-mark mark-${index + 1}`}>{playlist.name.slice(0, 1)}</span><span>{playlist.name}</span></button>)}</div>
-      <div className="sidebar-footnote"><span className="status-dot" />Local library ready</div>
+      <div className="sidebar-footnote"><span className="status-dot" />{libraryLoadState === 'loading' ? 'Loading library' : libraryLoadState === 'failed' ? 'Library unavailable' : libraryViewState === 'partial' ? 'Some folders unavailable' : libraryViewState === 'empty' ? 'Library is empty' : 'Local library ready'}</div>
     </aside>
 
     <main className="main-area"><header className="topbar"><div className="history-controls">{!sidebarOpen && <button className="icon-button restore-sidebar" aria-label="Expand sidebar" onClick={() => setSidebarOpen(true)}><Icon name="library" /></button>}<button className="round-button" aria-label="Go back" onClick={() => openPage('Home')}><Icon name="back" size={18} /></button><button className="round-button" aria-label="Go forward" onClick={() => openPage('Search')}><Icon name="forward" size={18} /></button></div><div className="topbar-right"><span className="local-badge"><span />Local mode</span><button className="profile-button" aria-label="ZINX profile">Z</button></div></header>
-      <div className="content-scroll">
-        {libraryNotice && localTracks.length > 0 && <div className="library-notice" role="status"><span>{libraryNotice}</span><button onClick={() => setLibraryNotice('')} aria-label="Dismiss notice"><Icon name="close" size={15} /></button></div>}
-        {page === 'Home' && !currentPlaylist && (desktop && libraryReady && !activeTracks.length ? <><PageIntro kicker="YOUR LOCAL LIBRARY" title="Your music starts here" subtitle="Choose a folder to add the music stored on this device." /><EmptyState title="Your library is empty" copy={libraryNotice || 'Add a music folder to discover supported audio files.'} actionLabel="Add Music Folder" onAction={addMusicFolder} /></> : desktop && !libraryReady ? <EmptyState title="Loading your library" copy="Checking the folders you selected." /> : <><section className="welcome-block"><div className="welcome-copy"><p className="kicker">YOUR SOUND, YOUR SPACE</p><h1>Good evening</h1><p className="welcome-subtitle">A quieter place for all the things you listen to.</p></div><div className="welcome-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-core"><span>Z</span></div><div className="art-glint glint-one" /><div className="art-glint glint-two" /></div></section>
+      <div className="content-scroll" aria-busy={pendingOperation === 'scanning' || pendingOperation === 'adding'}>
+        {messages.map((message) => <div className={`library-notice ${message.role === 'alert' ? 'library-error' : ''} ${message.kind}`} role={message.role} aria-live={message.role === 'alert' ? 'assertive' : 'polite'} aria-atomic="true" key={message.kind}><span>{message.text}</span><button onClick={() => message.kind === 'library-error' ? setLibraryError('') : message.kind === 'playback-error' ? setPlaybackError('') : setLibraryNotice('')} aria-label={`Dismiss ${message.kind.replaceAll('-', ' ')}`}><Icon name="close" size={15} /></button></div>)}
+        {operationFeedback && <div className="scan-progress" role="status" aria-live="polite" aria-busy="true"><span className="scan-spinner" aria-hidden="true" />{operationFeedback}</div>}
+        {folderStatuses.length > 0 && <FolderStatusList statuses={folderStatuses} />}
+        {page === 'Home' && !currentPlaylist && (needsLibraryPanel ? <><PageIntro kicker="YOUR LOCAL LIBRARY" title="Your music starts here" subtitle="Choose a folder to add the music stored on this device." /><LibraryStatePanel state={libraryViewState} notice={libraryNotice} error={libraryError} pending={Boolean(pendingOperation)} onRetry={retryLibraryLoad} onAdd={addMusicFolder} /></> : <><section className="welcome-block"><div className="welcome-copy"><p className="kicker">YOUR SOUND, YOUR SPACE</p><h1>Good evening</h1><p className="welcome-subtitle">A quieter place for all the things you listen to.</p></div><div className="welcome-art"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-core"><span>Z</span></div><div className="art-glint glint-one" /><div className="art-glint glint-two" /></div></section>
           <section className="quick-grid" aria-label="Your library shortcuts">{[['Liked tracks', `${liked.length} saved songs`, 'liked'], ['Recently played', 'Pick up where you left off', 'recent'], ['Made for you', 'A mix from your collection', 'mix']].map(([title, sub, kind]) => <button className={`quick-card quick-${kind}`} key={title} onClick={() => kind === 'liked' ? openPage('Your Library') : playTrack(activeTracks.find((t) => t.id === recent[0]) ?? activeTracks[0])}><span className="quick-art">{kind === 'liked' ? <Icon name="heart" size={21} /> : kind === 'recent' ? <Icon name="clock" size={21} /> : <span className="quick-spark">✳</span>}</span><span className="quick-copy"><strong>{title}</strong><small>{sub}</small></span><span className="quick-play"><Icon name="play" size={17} /></span></button>)}</section>
           <AlbumSection title="Recently played" subtitle="BACK IN YOUR ROTATION" items={recent.map((id) => activeTracks.find((track) => track.id === id)?.album).filter((album): album is NonNullable<typeof album> => Boolean(album)).filter((album, index, list) => list.findIndex((item) => item.id === album.id) === index)} onAlbum={(album) => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
           <AlbumSection title="Made for your library" subtitle="A PLACE TO BEGIN" items={activeAlbums.slice(0, 4)} onAlbum={(album) => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }} />
           {displayPlaylists.length > 0 && <section className="section-block"><div className="section-heading"><div><p className="kicker">YOUR MIXES</p><h2>Playlists</h2></div><button className="text-button" onClick={() => openPage('Your Library')}>See all <Icon name="chevron" size={15} /></button></div><div className="album-grid">{displayPlaylists.map((item, i) => <button className="album-card" key={item.id} onClick={() => { setPage('Your Library'); setPlaylistPage(item.id) }}><Cover album={activeAlbums[i]} /><strong>{item.name}</strong><small>{item.description}</small></button>)}</div></section>}
         </>)}
-        {page === 'Search' && <><PageIntro kicker="FIND YOUR NEXT LISTEN" title="Search" subtitle="Explore songs and albums in your library." /><label className="search-box"><Icon name="search" size={20} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="What do you want to listen to?" /><kbd>⌘ K</kbd></label><section className="section-block results-block"><div className="section-heading"><div><p className="kicker">{query ? 'IN YOUR LIBRARY' : 'A FEW IDEAS'}</p><h2>{query ? `Results for “${query}”` : 'Popular right now'}</h2></div><span className="result-count">{searchResults.length} tracks</span></div>{searchResults.length ? <TrackTable items={searchResults} selected={selected?.id} onPlay={playTrack} /> : <EmptyState title={activeTracks.length ? 'No matches yet' : 'Your library is empty'} copy={activeTracks.length ? 'Try another song, artist, or album.' : 'Add a local folder to start searching your music.'} actionLabel={desktop && !activeTracks.length ? 'Add Music Folder' : undefined} onAction={addMusicFolder} />}</section></>}
+        {page === 'Search' && <><PageIntro kicker="FIND YOUR NEXT LISTEN" title="Search" subtitle="Explore songs and albums in your library." /><div className="search-box"><Icon name="search" size={20} /><input ref={searchInputRef} id="library-search" aria-label="Search tracks, artists, and albums" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="What do you want to listen to?" /><kbd>⌘ K</kbd>{Boolean(query) && <button className="search-clear" type="button" aria-label="Clear search" onClick={() => { setQuery(''); searchInputRef.current?.focus() }}><Icon name="close" size={15} /></button>}</div><section className="section-block results-block"><div className="section-heading"><div><p className="kicker">{query.trim() ? 'IN YOUR LIBRARY' : 'BROWSE YOUR LIBRARY'}</p><h2>{searchPresentation.heading}</h2></div><span className="result-count">{searchPresentation.countLabel}</span></div>{needsLibraryPanel ? <LibraryStatePanel state={libraryViewState} notice={libraryNotice} error={libraryError} pending={Boolean(pendingOperation)} onRetry={retryLibraryLoad} onAdd={addMusicFolder} /> : searchResults.length ? <TrackTable items={searchResults} selected={selected?.id} playing={playing ? selected?.id : undefined} onPlay={playTrack} /> : <EmptyState title={searchPresentation.emptyTitle} copy={searchPresentation.emptyCopy} />}</section></>}
         {page === 'Your Library' && <><PageIntro kicker="KEPT CLOSE" title={pageTitle()} subtitle={currentPlaylist?.description ?? 'Your saved albums, artists, and playlists in one place.'} />
-          <div className="library-toolbar"><div className="filter-chips">{(['All', 'Albums', 'Playlists', 'Artists'] as const).map((filter) => <button className={`chip ${libraryFilter === filter ? 'chip-active' : ''}`} key={filter} onClick={() => setLibraryFilter(filter)}>{filter}</button>)}</div><div className="library-actions"><label className="sort-select"><span>Sort</span><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option>Recently added</option><option>Alphabetical</option></select></label>{desktop && <><button className="chip" onClick={rescanFolders}>Rescan folders</button><button className="chip chip-active" onClick={addMusicFolder}>Add folder</button></>}</div></div>
-          {currentPlaylist ? <section className="section-block"><TrackTable items={visibleTracks} selected={selected?.id} onPlay={playTrack} /></section>
+          <div className="library-toolbar"><div className="filter-chips">{(['All', 'Albums', 'Playlists', 'Artists'] as const).map((filter) => <button className={`chip ${libraryFilter === filter ? 'chip-active' : ''}`} aria-pressed={libraryFilter === filter} key={filter} onClick={() => setLibraryFilter(filter)}>{filter}</button>)}</div><div className="library-actions"><label className="sort-select"><span>Sort</span><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option>Recently added</option><option>Alphabetical</option></select></label>{desktop && <><button className="chip" disabled={Boolean(pendingOperation)} onClick={rescanFolders}>Rescan folders</button><button className="chip chip-active" disabled={Boolean(pendingOperation)} onClick={addMusicFolder}>Add folder</button></>}</div></div>
+          {needsLibraryPanel ? <LibraryStatePanel state={libraryViewState} notice={libraryNotice} error={libraryError} pending={Boolean(pendingOperation)} onRetry={retryLibraryLoad} onAdd={addMusicFolder} /> : currentPlaylist ? <section className="section-block"><TrackTable items={visibleTracks} selected={selected?.id} playing={playing ? selected?.id : undefined} onPlay={playTrack} /></section>
             : libraryFilter === 'Playlists' ? displayPlaylists.length ? <div className="album-grid library-albums">{displayPlaylists.map((item, i) => <button className="album-card" key={item.id} onClick={() => setPlaylistPage(item.id)}><Cover album={activeAlbums[i]} /><strong>{item.name}</strong><small>Playlist · {item.trackIds.length} tracks</small></button>)}</div> : <EmptyState title="No playlists yet" copy="Local playlists will be available in a later library update." />
               : libraryFilter === 'Artists' ? <div className="album-grid library-albums">{activeAlbums.map((album) => <button className="album-card artist-card" key={album.id} onClick={() => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }}><span className="artist-avatar" style={{ '--cover': album.palette } as CSSProperties}>{album.artists[0].name[0]}</span><strong>{album.artists[0].name}</strong><small>Artist</small></button>)}</div>
                 : libraryFilter === 'Albums' ? <div className="album-grid library-albums">{(sort === 'Alphabetical' ? [...activeAlbums].sort((a, b) => a.title.localeCompare(b.title)) : activeAlbums).map((album) => <button className="album-card" key={album.id} onClick={() => { const track = activeTracks.find((item) => item.album?.id === album.id); if (track) playTrack(track) }}><Cover album={album as MockAlbum} /><strong>{album.title}</strong><small>Album · {album.artists[0].name}</small></button>)}</div>
-                  : visibleTracks.length ? <TrackTable items={sort === 'Alphabetical' ? [...visibleTracks].sort((a, b) => a.title.localeCompare(b.title)) : visibleTracks} selected={selected?.id} onPlay={playTrack} /> : <EmptyState title="Your library is empty" copy="Add a music folder to bring in your local tracks." actionLabel="Add Music Folder" onAction={addMusicFolder} />}
+                  : visibleTracks.length ? <TrackTable items={sort === 'Alphabetical' ? [...visibleTracks].sort((a, b) => a.title.localeCompare(b.title)) : visibleTracks} selected={selected?.id} playing={playing ? selected?.id : undefined} onPlay={playTrack} /> : <EmptyState title="Your library is empty" copy="Add a music folder to bring in your local tracks." actionLabel="Add Music Folder" onAction={addMusicFolder} />}
         </>}
       </div>
     </main>
 
-    {panelOpen && <aside className="now-playing-panel"><div className="panel-heading"><span className="eyebrow">Now playing</span><button className="icon-button" aria-label="Close now playing panel" onClick={() => setPanelOpen(false)}><Icon name="close" /></button></div>{selected ? <><div className="panel-art"><Cover album={selectedAlbum} large /></div><div className="panel-track"><div><h2>{selected.title}</h2><p>{selected.artists.map((a) => a.name).join(', ')}</p></div><button className={`icon-button ${liked.includes(selected.id) ? 'is-active' : ''}`} aria-label="Like track" onClick={() => setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" /></button></div><div className="panel-album"><p className="kicker">FROM THE ALBUM</p><div className="panel-album-row"><Cover album={selectedAlbum} /><div><strong>{selectedAlbum.title}</strong><small>{selectedAlbum.releaseDate} · Album</small></div></div></div><div className="panel-message"><Icon name="music" size={18} /><span>Playing from your local collection</span></div></> : <EmptyState title="Nothing playing" copy="Choose a track to get started." />}</aside>}
+    {panelOpen && <aside className="now-playing-panel"><div className="panel-heading"><span className="eyebrow">Now playing</span><button className="icon-button" aria-label="Close now playing panel" onClick={() => setPanelOpen(false)}><Icon name="close" /></button></div>{selected ? <><div className="panel-art"><Cover album={selectedAlbum} large /></div><div className="panel-track"><div><h2>{selected.title}</h2><p>{selected.artists.map((a) => a.name).join(', ')}</p></div><button className={`icon-button ${liked.includes(selected.id) ? 'is-active' : ''}`} aria-label={liked.includes(selected.id) ? 'Unlike track' : 'Like track'} aria-pressed={liked.includes(selected.id)} onClick={() => setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" /></button></div><div className="panel-album"><p className="kicker">FROM THE ALBUM</p><div className="panel-album-row"><Cover album={selectedAlbum} /><div><strong>{selectedAlbum.title}</strong><small>{selectedAlbum.releaseDate} · Album</small></div></div></div><div className="panel-message"><Icon name="music" size={18} /><span>Playing from your local collection</span></div></> : <EmptyState title="Nothing playing" copy="Choose a track to get started." />}</aside>}
 
-    <footer className="playback-dock"><div className="track-summary">{selected ? <Cover album={selectedAlbum} mini /> : <div className="mini-art"><Icon name="music" size={19} /></div>}<div className="track-copy"><strong>{selected?.title ?? 'No track selected'}</strong><span>{selected?.artists.map((a) => a.name).join(', ') ?? 'Your music will show up here'}</span></div><button className={`icon-button save-button ${selected && liked.includes(selected.id) ? 'is-active' : ''}`} aria-label={selected && liked.includes(selected.id) ? 'Unlike track' : 'Like track'} onClick={() => selected && setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" size={18} /></button></div>
-      <div className="player-center"><div className="transport-controls"><button className={`icon-button subtle-control ${shuffle ? 'is-active' : ''}`} aria-label="Toggle shuffle" onClick={() => setShuffle((value) => !value)}><Icon name="shuffle" size={17} /></button><button className="icon-button subtle-control" aria-label="Previous track" onClick={() => stepTrack(-1)}><Icon name="previous" size={18} /></button><button className="play-button" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback}><Icon name={playing ? 'pause' : 'play'} size={17} /></button><button className="icon-button subtle-control" aria-label="Next track" onClick={() => stepTrack(1)}><Icon name="next" size={18} /></button><button className={`icon-button subtle-control ${repeat ? 'is-active' : ''}`} aria-label={`Repeat ${['off', 'all', 'one'][repeat]}`} onClick={() => setRepeat((value) => (value + 1) % 3 as 0 | 1 | 2)}><Icon name="repeat" size={17} /><span className="repeat-mark">{repeat === 2 ? '1' : ''}</span></button></div><div className="timeline"><span>{formatTime(progress)}</span><input aria-label="Playback position" type="range" min="0" max={Math.max(1, duration)} value={Math.min(progress, Math.max(1, duration))} onChange={(event) => seekPlayback(Number(event.target.value))} style={{ '--range-progress': `${duration ? progress / duration * 100 : 0}%` } as CSSProperties} /><span>{formatTime(Math.floor(duration))}</span></div></div>
-      <div className="dock-tools"><button className={`icon-button subtle-control ${panelOpen ? 'is-active' : ''}`} aria-label={panelOpen ? 'Hide now playing panel' : 'Show now playing panel'} onClick={() => setPanelOpen((open) => !open)}><Icon name="queue" size={18} /></button><button className={`icon-button subtle-control ${muted ? 'is-active' : ''}`} aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted((value) => !value)}><Icon name="volume" size={18} /></button><input className="volume-slider" aria-label="Volume" type="range" min="0" max="100" value={volume} onChange={(event) => { setVolume(Number(event.target.value)); if (muted) setMuted(false) }} style={{ '--range-progress': `${volume}%` } as CSSProperties} /></div>
+    <footer className="playback-dock"><div className="track-summary">{selected ? <Cover album={selectedAlbum} mini /> : <div className="mini-art"><Icon name="music" size={19} /></div>}<div className="track-copy"><strong>{selected?.title ?? 'No track selected'}</strong><span>{selected?.artists.map((a) => a.name).join(', ') ?? 'Your music will show up here'}</span></div><button className={`icon-button save-button ${selected && liked.includes(selected.id) ? 'is-active' : ''}`} aria-label={selected && liked.includes(selected.id) ? 'Unlike track' : 'Like track'} aria-pressed={Boolean(selected && liked.includes(selected.id))} onClick={() => selected && setLiked((items) => items.includes(selected.id) ? items.filter((id) => id !== selected.id) : [...items, selected.id])}><Icon name="heart" size={18} /></button></div>
+      <div className="player-center"><div className="transport-controls"><button className={`icon-button subtle-control ${shuffle ? 'is-active' : ''}`} aria-label="Shuffle" aria-pressed={shuffle} onClick={() => setShuffle((value) => !value)}><Icon name="shuffle" size={17} /></button><button className="icon-button subtle-control" aria-label="Previous track" onClick={() => stepTrack(-1)}><Icon name="previous" size={18} /></button><button className="play-button" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlayback}><Icon name={playing ? 'pause' : 'play'} size={17} /></button><button className="icon-button subtle-control" aria-label="Next track" onClick={() => stepTrack(1)}><Icon name="next" size={18} /></button><button className={`icon-button subtle-control ${repeat ? 'is-active' : ''}`} aria-label={`Repeat ${['off', 'all', 'one'][repeat]}`} aria-pressed={repeat !== 0} onClick={() => setRepeat((value) => (value + 1) % 3 as 0 | 1 | 2)}><Icon name="repeat" size={17} /><span className="repeat-mark">{repeat === 2 ? '1' : ''}</span></button></div><div className="timeline"><span>{formatTime(progress)}</span><input aria-label="Playback position" type="range" min="0" max={Math.max(1, duration)} value={Math.min(progress, Math.max(1, duration))} onChange={(event) => seekPlayback(Number(event.target.value))} style={{ '--range-progress': `${duration ? progress / duration * 100 : 0}%` } as CSSProperties} /><span>{formatTime(Math.floor(duration))}</span></div></div>
+      <div className="dock-tools"><button className={`icon-button subtle-control ${panelOpen ? 'is-active' : ''}`} aria-label={panelOpen ? 'Hide now playing panel' : 'Show now playing panel'} aria-pressed={panelOpen} onClick={() => setPanelOpen((open) => !open)}><Icon name="queue" size={18} /></button><button className={`icon-button subtle-control ${muted ? 'is-active' : ''}`} aria-label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted} onClick={() => setMuted((value) => !value)}><Icon name="volume" size={18} /></button><input className="volume-slider" aria-label="Volume" type="range" min="0" max="100" value={volume} onChange={(event) => { setVolume(Number(event.target.value)); if (muted) setMuted(false) }} style={{ '--range-progress': `${volume}%` } as CSSProperties} /></div>
     </footer>
   </div>
 }
 
-function NavItem({ icon, label, active, onClick }: { icon: IconName; label: string; active: boolean; onClick: () => void }) { return <button className={`nav-item ${active ? 'active' : ''}`} onClick={onClick}><Icon name={icon} /><span>{label}</span>{active && <span className="nav-indicator" />}</button> }
+function NavItem({ icon, label, active, onClick }: { icon: IconName; label: string; active: boolean; onClick: () => void }) { return <button className={`nav-item ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined} onClick={onClick}><Icon name={icon} /><span>{label}</span>{active && <span className="nav-indicator" />}</button> }
 function PageIntro({ kicker, title, subtitle }: { kicker: string; title: string; subtitle: string }) { return <section className="page-intro"><p className="kicker">{kicker}</p><h1>{title}</h1><p>{subtitle}</p></section> }
 function AlbumSection({ title, subtitle, items, onAlbum }: { title: string; subtitle: string; items: Album[]; onAlbum: (album: Album) => void }) { return <section className="section-block"><div className="section-heading"><div><p className="kicker">{subtitle}</p><h2>{title}</h2></div><button className="text-button">See all <Icon name="chevron" size={15} /></button></div><div className="album-grid">{items.slice(0, 6).map((raw) => { const album = raw as MockAlbum; return <button className="album-card" key={album.id} onClick={() => onAlbum(album)}><Cover album={album} /><strong>{album.title}</strong><small>{album.artists[0].name} · Album</small></button> })}</div></section> }
 function Cover({ album, large = false, mini = false }: { album?: Album; large?: boolean; mini?: boolean }) { return <span className={`cover-art ${large ? 'cover-large' : ''} ${mini ? 'cover-mini' : ''}`} style={{ '--cover': 'palette' in (album ?? {}) ? String((album as MockAlbum).palette) : albumPalette(album?.id ?? '') } as CSSProperties}>{album?.artworkUrl && <img className="embedded-cover" src={album.artworkUrl} alt="" draggable={false} />}<span className="cover-orbit" /><span className="cover-core">{album?.title.slice(0, 1) ?? 'Z'}</span>{!mini && <span className="cover-stamp">ZINX · {('releaseDate' in (album ?? {}) ? (album as MockAlbum).releaseDate : undefined) ?? 'LOCAL'}</span>}</span> }
-function TrackTable({ items, selected, onPlay }: { items: Track[]; selected?: string; onPlay: (track: Track) => void }) { return <div className="track-table"><div className="track-row table-head"><span>#</span><span>Title</span><span>Album</span><span><Icon name="clock" size={14} /></span></div>{items.map((track, index) => <button className={`track-row ${selected === track.id ? 'track-selected' : ''}`} key={track.id} onDoubleClick={() => onPlay(track)} onClick={() => onPlay(track)}><span className="track-number">{selected === track.id ? <span className="playing-bars"><i /><i /><i /></span> : String(index + 1).padStart(2, '0')}</span><span className="track-main"><Cover album={track.album as MockAlbum} mini /><span><strong>{track.title}</strong><small>{track.artists.map((a) => a.name).join(', ')}</small></span></span><span className="track-album-name">{track.album?.title}</span><span className="track-duration">{formatTime(Math.floor(track.durationMs / 1000))}</span></button>)}</div> }
-function EmptyState({ title, copy, actionLabel, onAction }: { title: string; copy: string; actionLabel?: string; onAction?: () => void }) { return <div className="empty-state"><span><Icon name="disc" size={23} /></span><strong>{title}</strong><p>{copy}</p>{actionLabel && onAction && <button className="empty-action" onClick={onAction}><Icon name="plus" size={15} />{actionLabel}</button>}</div> }
+function TrackTable({ items, selected, playing, onPlay }: { items: Track[]; selected?: string; playing?: string; onPlay: (track: Track) => void }) {
+  return <div className="track-table" role="group" aria-label="Track list">{items.map((track, index) => {
+    const isSelected = selected === track.id
+    const isPlaying = playing === track.id
+    const artistNames = track.artists.map((artist) => artist.name).filter(Boolean).join(', ')
+    const accessibleLabel = [track.title, artistNames && `by ${artistNames}`, track.album?.title && `from ${track.album.title}`, isSelected && 'Selected', isPlaying && 'Currently playing'].filter(Boolean).join(', ')
+    return <button className={`track-row ${isSelected ? 'track-selected' : ''} ${isPlaying ? 'track-playing' : ''}`} aria-label={accessibleLabel} aria-pressed={isSelected} aria-current={isPlaying ? 'true' : undefined} key={track.id} onClick={(event) => activateTrackClick(event.detail, track, onPlay)}><span className="track-number">{isPlaying ? <span className="playing-bars" aria-hidden="true"><i /><i /><i /></span> : String(index + 1).padStart(2, '0')}</span><span className="track-main"><Cover album={track.album as MockAlbum} mini /><span><strong>{track.title}</strong><small>{artistNames}</small></span></span><span className="track-album-name">{track.album?.title}</span><span className="track-duration">{formatTime(Math.floor(track.durationMs / 1000))}</span></button>
+  })}</div>
+}
+function LibraryStatePanel({ state, notice, error, pending, onRetry, onAdd }: { state: 'loading' | 'failed' | 'empty' | 'populated' | 'partial'; notice: string; error: string; pending: boolean; onRetry: () => void; onAdd: () => void }) {
+  if (state === 'loading') return <EmptyState title="Loading your library" copy="Checking the folders you selected." />
+  if (state === 'failed') return <EmptyState title="Your library could not be loaded" copy={error || 'Try loading your library again, or add a music folder.'} actionLabel="Retry" onAction={onRetry} secondaryActionLabel="Add Music Folder" onSecondaryAction={onAdd} disabled={pending} />
+  if (state === 'partial') return <EmptyState title="Some folders are unavailable" copy={notice || 'Check folder access or connect the missing storage, then rescan.'} actionLabel="Add Music Folder" onAction={onAdd} disabled={pending} />
+  if (state === 'empty') return <EmptyState title="Your library is empty" copy={notice || 'Add a folder that contains supported audio files to get started.'} actionLabel="Add Music Folder" onAction={onAdd} disabled={pending} />
+  return null
+}
+function FolderStatusList({ statuses }: { statuses: FolderAvailability[] }) {
+  return <div className="folder-statuses" role="list" aria-label="Music folder availability">{statuses.map((folder) => <div className={`folder-status folder-${folder.status}`} role="listitem" key={folder.path}><span className="folder-status-path" title={folder.path}>{folder.path}</span><span>{folder.status === 'available' ? 'Available' : folder.status === 'partial' ? 'Partially available' : 'Unavailable'}</span></div>)}</div>
+}
+function EmptyState({ title, copy, actionLabel, onAction, secondaryActionLabel, onSecondaryAction, disabled = false }: { title: string; copy: string; actionLabel?: string; onAction?: () => void; secondaryActionLabel?: string; onSecondaryAction?: () => void; disabled?: boolean }) { return <div className="empty-state"><span><Icon name="disc" size={23} /></span><strong>{title}</strong><p>{copy}</p>{actionLabel && onAction && <button className="empty-action" disabled={disabled} onClick={onAction}><Icon name={actionLabel === 'Retry' ? 'forward' : 'plus'} size={15} />{actionLabel}</button>}{secondaryActionLabel && onSecondaryAction && <button className="empty-action empty-action-secondary" disabled={disabled} onClick={onSecondaryAction}><Icon name="plus" size={15} />{secondaryActionLabel}</button>}</div> }
 function formatTime(seconds: number) { return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` }
 function albumPalette(seed: string) { const colors = ['#6d83a5', '#bd8b6d', '#628b83', '#9b7187', '#b79b5e', '#668c68']; let value = 0; for (let index = 0; index < seed.length; index += 1) value = (value * 31 + seed.charCodeAt(index)) >>> 0; return colors[value % colors.length] }

@@ -11,9 +11,15 @@ export interface PlayerPreferences {
 
 export interface LibrarySnapshot {
   folders: string[]
+  folderStatuses?: FolderAvailability[]
   tracks: Track[]
   preferences: PlayerPreferences
   notice?: string
+}
+
+export interface FolderAvailability {
+  path: string
+  status: 'available' | 'partial' | 'inaccessible'
 }
 
 export interface ZinxDesktopBridge {
