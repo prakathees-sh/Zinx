@@ -7,6 +7,8 @@ const { Readable } = require('node:stream')
 const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateNoArguments, validatePreferences } = require('./security.cjs')
 const { STORE_VERSION, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
 const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
+const { cleanupOrphanedArtwork, persistThenCleanup } = require('./artwork.cjs')
+const { reconcilePlayback } = require('../src/library/playbackLifecycle.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'zinx-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -51,9 +53,10 @@ async function readStore() {
   }
 }
 function writeStore(preferences) {
-  if (!storePersistenceAllowed) return Promise.resolve()
+  if (!storePersistenceAllowed) return Promise.resolve(false)
   persistenceQueue = persistenceQueue.catch(() => {}).then(async () => {
     await writeStoreAtomic(getStorePath(), { version: STORE_VERSION, folders: savedFolders, tracks: [...tracksById.values()], preferences })
+    return true
   })
   return persistenceQueue
 }
@@ -85,13 +88,20 @@ async function scanLibrary(preferences) {
   } })
   tracksById = new Map(result.tracks.map((track) => [track.id, track]))
   scanFileStats = result.fileStats
+  Object.assign(preferences, reconcilePlayback([...tracksById.values()], preferences).preferences)
   const { counters } = result
   const details = []
   if (!result.filesFound) details.push('No supported audio files found in selected folders.')
   if (counters.unsupported) details.push(`${counters.unsupported} unsupported file${counters.unsupported === 1 ? '' : 's'} skipped.`)
   if (counters.inaccessible) details.push(`${counters.inaccessible} folder or file${counters.inaccessible === 1 ? '' : 's'} could not be accessed.`)
   if (counters.metadataErrors) details.push(`${counters.metadataErrors} file${counters.metadataErrors === 1 ? '' : 's'} had limited metadata.`)
-  await writeStore(preferences)
+  await persistThenCleanup(
+    () => writeStore(preferences),
+    async () => {
+      try { await cleanupOrphanedArtwork(getArtworkDirectory(), [...tracksById.values()].map((track) => track.artworkPath), fs) }
+      catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
+    },
+  )
   return snapshot(preferences, details.join(' ') || undefined)
   })
 }

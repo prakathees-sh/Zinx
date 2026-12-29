@@ -80,7 +80,6 @@ async function scanLibrary({ roots, previousTracks, previousStats = new Map(), f
     }
     const cached = fileStats.get(id)
     if (old && cached?.size === stat.size && cached.modifiedTime === stat.mtimeMs) { next.set(id, old); continue }
-    fileStats.set(id, { size: stat.size, modifiedTime: stat.mtimeMs })
     try {
       const metadata = await parseFile(filePath, { duration: true })
       const common = metadata.common ?? {}
@@ -95,6 +94,7 @@ async function scanLibrary({ roots, previousTracks, previousStats = new Map(), f
         ...(art?.artworkPath ? { artworkPath: art.artworkPath } : old?.artworkPath ? { artworkPath: old.artworkPath } : {}),
         ...(art?.artworkMime ? { artworkMime: art.artworkMime } : old?.artworkMime ? { artworkMime: old.artworkMime } : {}),
       })
+      fileStats.set(id, { size: stat.size, modifiedTime: stat.mtimeMs })
     } catch {
       counters.metadataErrors += 1
       next.set(id, fallbackTrack(filePath, old))

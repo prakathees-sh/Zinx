@@ -4,6 +4,7 @@ import { albums, playlists, recentlyPlayedIds, tracks } from '../library/mockDat
 import type { MockAlbum } from '../library/mockData'
 import type { Album, Track } from '../library/types'
 import type { LibrarySnapshot, PlayerPreferences } from '../library/desktopBridge'
+import { reconcilePlayback } from '../library/playbackLifecycle.cjs'
 import { AudioEngine } from '../player/AudioEngine'
 
 type Page = 'Home' | 'Search' | 'Your Library'
@@ -141,9 +142,14 @@ export default function App() {
   function applyLibrarySnapshot(snapshot: LibrarySnapshot, announce: boolean) {
     setLocalTracks(snapshot.tracks); setLibraryReady(true); setLibraryNotice(snapshot.notice ?? '')
     setVolume(snapshot.preferences.volume); setMuted(snapshot.preferences.muted); setShuffle(snapshot.preferences.shuffle); setRepeat(snapshot.preferences.repeat)
-    const restored = snapshot.tracks.find((track) => track.id === snapshot.preferences.currentTrackId) ?? snapshot.tracks[0] ?? null
-    setSelected(restored); setProgress(restored && restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0); setDuration(restored ? restored.durationMs / 1000 : 0)
-    if (engine && restored) engine.load(restored, restored.id === snapshot.preferences.currentTrackId ? snapshot.preferences.position : 0)
+    const playback = reconcilePlayback(snapshot.tracks, snapshot.preferences)
+    const restored = playback.selected
+    setSelected(restored); setProgress(playback.position); progressRef.current = playback.position; setDuration(restored ? restored.durationMs / 1000 : 0)
+    if (engine) {
+      if (restored) engine.load(restored, playback.position)
+      else engine.stop()
+    }
+    void desktop?.savePreferences(playback.preferences)
     setPrefsLoaded(true)
     if (announce && !snapshot.notice) setLibraryNotice(`Library refreshed · ${snapshot.tracks.length} tracks`)
   }

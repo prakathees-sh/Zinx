@@ -31,7 +31,7 @@ function readableFs(failPaths = []) {
   }
 }
 const tagged = async (file) => ({ common: { title: path.basename(file, path.extname(file)), artist: 'Test artist', album: 'Test album' }, format: { duration: 12 } })
-const run = (roots, previousTracks = [], options = {}) => scanLibrary({ roots, previousTracks, fs: options.fs ?? readableFs(), parseFile: options.parseFile ?? tagged, onArtwork: options.onArtwork })
+const run = (roots, previousTracks = [], options = {}) => scanLibrary({ roots, previousTracks, previousStats: options.previousStats, fs: options.fs ?? readableFs(), parseFile: options.parseFile ?? tagged, onArtwork: options.onArtwork })
 
 test('discovers supported formats recursively and ignores unsupported formats', async (t) => {
   const { root, add } = await fixture(t)
@@ -92,6 +92,64 @@ test('failed roots do not clear prior data and repeated scans are stable', async
   assert.deepEqual(repeated.tracks, first.tracks)
   const failed = await run([root], first.tracks, { fs: readableFs([root]) })
   assert.deepEqual(failed.tracks, first.tracks)
+})
+
+test('an accessible root removes tracks whose files were genuinely deleted', async (t) => {
+  const { root, add } = await fixture(t)
+  const deleted = await add('deleted.mp3')
+  await add('kept.flac')
+  const initial = await run([root])
+  await fs.unlink(deleted)
+  const rescanned = await run([root], initial.tracks)
+  assert.deepEqual(rescanned.tracks.map((track) => path.basename(track.filePath)), ['kept.flac'])
+})
+
+test('an inaccessible nested subtree retains its tracks while accessible siblings update', async (t) => {
+  const { root, add } = await fixture(t)
+  const inaccessibleFile = await add('private/kept.mp3')
+  const removedFile = await add('visible/removed.mp3')
+  const initial = await run([root])
+  await fs.unlink(removedFile)
+  const rescanned = await run([root], initial.tracks, { fs: readableFs([path.join(root, 'private')]) })
+  assert.equal(rescanned.tracks.some((track) => track.filePath === inaccessibleFile), true)
+  assert.equal(rescanned.tracks.some((track) => track.filePath === removedFile), false)
+})
+
+test('unreadable indexed files remain until they can be checked again', async (t) => {
+  const { root, add } = await fixture(t)
+  const file = await add('song.mp3')
+  const initial = await run([root])
+  const inaccessible = await run([root], initial.tracks, { fs: readableFs([file]) })
+  assert.equal(inaccessible.tracks.length, 1)
+  assert.equal(inaccessible.tracks[0].filePath, file)
+  const readableAgain = await run([root], inaccessible.tracks)
+  assert.equal(readableAgain.tracks.length, 1)
+})
+
+test('renames create a new path-derived ID without moving the prior entry', async (t) => {
+  const { root, add } = await fixture(t)
+  const oldPath = await add('old-name.mp3')
+  const initial = await run([root])
+  const newPath = path.join(root, 'new-name.mp3')
+  await fs.rename(oldPath, newPath)
+  const rescanned = await run([root], initial.tracks)
+  assert.equal(rescanned.tracks.length, 1)
+  assert.notEqual(rescanned.tracks[0].id, initial.tracks[0].id)
+  assert.equal(rescanned.tracks[0].filePath, newPath)
+})
+
+test('metadata failures do not cache a changed fingerprint and retry on the next scan', async (t) => {
+  const { root, add } = await fixture(t)
+  const file = await add('song.mp3', 'initial')
+  let parses = 0
+  const parseFile = async (name) => { parses += 1; return tagged(name) }
+  const initial = await run([root], [], { parseFile })
+  await fs.writeFile(file, 'changed size')
+  const failed = await run([root], initial.tracks, { previousStats: initial.fileStats, parseFile: async () => { parses += 1; throw new Error('temporary parser failure') } })
+  assert.equal(failed.tracks[0].title, initial.tracks[0].title)
+  const recovered = await run([root], failed.tracks, { previousStats: failed.fileStats, parseFile })
+  assert.equal(parses, 3)
+  assert.equal(recovered.tracks[0].title, 'song')
 })
 
 test('concurrent scan calls can be serialized through a shared in-flight promise', async (t) => {

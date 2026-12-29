@@ -72,6 +72,14 @@ export class AudioEngine {
   }
 
   pause() { if (!this.disposed) this.audio.pause() }
+  stop() {
+    if (this.disposed) return
+    this.pendingSeek = null
+    this.audio.pause()
+    this.audio.removeAttribute('src')
+    this.audio.load()
+    this.update({ currentTime: 0, duration: 0, playing: false, error: null })
+  }
   seek(seconds: number) {
     if (this.disposed || !Number.isFinite(seconds)) return
     const target = Math.max(0, Number.isFinite(this.audio.duration) ? Math.min(seconds, this.audio.duration) : seconds)
