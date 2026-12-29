@@ -26,6 +26,13 @@ export interface MusicSourceAvailability {
   readonly error?: MusicSourceError
 }
 
+/** Immutable runtime status reported by a MusicSourceLifecycleManager. */
+export interface MusicSourceStatusSnapshot {
+  readonly sourceId: string
+  readonly status: MusicSourceAvailabilityStatus
+  readonly error: MusicSourceError | null
+}
+
 /**
  * A capability-based boundary for one explicitly registered source.
  *
@@ -48,6 +55,7 @@ export interface MusicSource {
   readonly name: string
   readonly kind: MusicSourceKind
   readonly capabilities: MusicSourceCapabilities
+  /** Initial availability only; lifecycle managers keep subsequent state separately. */
   readonly availability: MusicSourceAvailability
   listTracks?(): Promise<Track[]>
   listAlbums?(): Promise<Album[]>
