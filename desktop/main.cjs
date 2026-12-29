@@ -9,6 +9,7 @@ const { STORE_VERSION, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } =
 const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
 const { cleanupOrphanedArtwork, persistThenCleanup } = require('./artwork.cjs')
 const { reconcilePlayback } = require('../src/library/playbackLifecycle.cjs')
+const { projectFolderStatuses } = require('./folder-status.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'zinx-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -72,13 +73,14 @@ function publicTrack(track) {
     audioUrl: `zinx-audio://track/${track.id}`,
   }
 }
-function snapshot(preferences, notice) {
-  return { folders: [...savedFolders], tracks: [...tracksById.values()].map(publicTrack), preferences, notice }
+function snapshot(preferences, notice, folderStatuses) {
+  return { folders: [...savedFolders], tracks: [...tracksById.values()].map(publicTrack), preferences, notice, ...(folderStatuses ? { folderStatuses } : {}) }
 }
 async function scanLibrary(preferences) {
   return coordinateScan(async () => {
   const { parseFile } = await parseMusic
-  const result = await scanFolders({ roots: [...savedFolders], previousTracks: [...tracksById.values()], previousStats: scanFileStats, fs, parseFile, onArtwork: async (id, picture) => {
+  const roots = [...savedFolders]
+  const result = await scanFolders({ roots, previousTracks: [...tracksById.values()], previousStats: scanFileStats, fs, parseFile, onArtwork: async (id, picture) => {
     if (!picture?.data?.length) return undefined
     await fs.mkdir(getArtworkDirectory(), { recursive: true })
     const extension = picture.format?.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'img'
@@ -102,7 +104,7 @@ async function scanLibrary(preferences) {
       catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
     },
   )
-  return snapshot(preferences, details.join(' ') || undefined)
+  return snapshot(preferences, details.join(' ') || undefined, projectFolderStatuses(roots, counters))
   })
 }
 async function selectAndScan(owner, preferences) {
