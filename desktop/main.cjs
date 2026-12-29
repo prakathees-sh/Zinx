@@ -1,12 +1,12 @@
 const { app, BrowserWindow, dialog, ipcMain, net, protocol, session } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const { createHash } = require('node:crypto')
 const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
 const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateNoArguments, validatePreferences } = require('./security.cjs')
 const { STORE_VERSION, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
+const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'zinx-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -23,14 +23,15 @@ const developmentUrl = (() => {
 const developmentOrigin = developmentUrl?.origin ?? null
 const isDevelopment = Boolean(developmentUrl)
 const productionFileUrl = pathToFileURL(path.join(__dirname, '../dist/index.html')).href
-const audioExtensions = new Set(['.mp3', '.wav', '.flac', '.ogg', '.m4a'])
 const parseMusic = import('music-metadata')
 const preferencesDefault = { volume: 68, muted: false, shuffle: false, repeat: 0, currentTrackId: null, position: 0 }
 let tracksById = new Map()
+let scanFileStats = new Map()
 let savedFolders = []
 let persistenceQueue = Promise.resolve()
 let storePersistenceAllowed = true
 let mainWindow = null
+const coordinateScan = createScanCoordinator()
 
 function getStorePath() { return path.join(app.getPath('userData'), 'zinx-library.json') }
 function getArtworkDirectory() { return path.join(app.getPath('userData'), 'artwork') }
@@ -71,79 +72,28 @@ function publicTrack(track) {
 function snapshot(preferences, notice) {
   return { folders: [...savedFolders], tracks: [...tracksById.values()].map(publicTrack), preferences, notice }
 }
-function trackId(filePath) { return createHash('sha1').update(filePath).digest('hex') }
-async function discoverFiles(folder, output, counters) {
-  let entries
-  try { entries = await fs.readdir(folder, { withFileTypes: true }) } catch { counters.inaccessible += 1; counters.inaccessibleFolders.push(folder); return }
-  for (const entry of entries) {
-    const fullPath = path.join(folder, entry.name)
-    if (entry.isDirectory()) await discoverFiles(fullPath, output, counters)
-    else if (entry.isFile()) {
-      if (audioExtensions.has(path.extname(entry.name).toLowerCase())) output.push(fullPath)
-      else counters.unsupported += 1
-    }
-  }
-}
 async function scanLibrary(preferences) {
-  const counters = { unsupported: 0, inaccessible: 0, metadataErrors: 0, inaccessibleFolders: [] }
-  const files = []
-  for (const folder of savedFolders) await discoverFiles(folder, files, counters)
-  const next = new Map()
+  return coordinateScan(async () => {
   const { parseFile } = await parseMusic
-  await fs.mkdir(getArtworkDirectory(), { recursive: true })
-  for (const filePath of files) {
-    const id = trackId(filePath)
-    let old = tracksById.get(id)
-    try {
-      const metadata = await parseFile(filePath, { duration: true })
-      const common = metadata.common
-      const title = common.title?.trim() || path.basename(filePath, path.extname(filePath))
-      const artistName = common.artist?.trim() || 'Unknown artist'
-      const albumTitle = common.album?.trim() || 'Unknown album'
-      let artworkPath = old?.artworkPath
-      const picture = common.picture?.[0]
-      let artworkMime = old?.artworkMime
-      if (picture?.data?.length) {
-        const extension = picture.format?.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'img'
-        artworkPath = path.join(getArtworkDirectory(), `${id}.${extension}`)
-        await fs.writeFile(artworkPath, picture.data)
-        artworkMime = picture.format
-      }
-      const albumId = createHash('sha1').update(`${artistName}\0${albumTitle}`).digest('hex')
-      next.set(id, {
-        id,
-        title,
-        artists: [{ id: createHash('sha1').update(artistName).digest('hex'), name: artistName }],
-        album: { id: albumId, title: albumTitle, artists: [{ id: createHash('sha1').update(artistName).digest('hex'), name: artistName }] },
-        durationMs: Math.round((metadata.format.duration ?? 0) * 1000),
-        filePath,
-        artworkPath, artworkMime,
-      })
-    } catch (error) {
-      counters.metadataErrors += 1
-      // Keep readable files in the library even when their tags cannot be parsed.
-      try {
-        const stat = await fs.stat(filePath)
-        if (!stat.isFile()) continue
-        next.set(id, old ?? {
-          id, title: path.basename(filePath, path.extname(filePath)), artists: [{ id: 'unknown-artist', name: 'Unknown artist' }],
-          album: { id: 'unknown-album', title: 'Unknown album', artists: [{ id: 'unknown-artist', name: 'Unknown artist' }] }, durationMs: 0, filePath,
-        })
-      } catch { counters.inaccessible += 1 }
-      console.warn(`ZINX could not read metadata for ${path.basename(filePath)}:`, error.message)
-    }
-  }
-  for (const previous of tracksById.values()) {
-    if (counters.inaccessibleFolders.some((folder) => previous.filePath === folder || previous.filePath.startsWith(`${folder}${path.sep}`))) next.set(previous.id, previous)
-  }
-  tracksById = next
+  const result = await scanFolders({ roots: [...savedFolders], previousTracks: [...tracksById.values()], previousStats: scanFileStats, fs, parseFile, onArtwork: async (id, picture) => {
+    if (!picture?.data?.length) return undefined
+    await fs.mkdir(getArtworkDirectory(), { recursive: true })
+    const extension = picture.format?.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'img'
+    const artworkPath = path.join(getArtworkDirectory(), `${id}.${extension}`)
+    await fs.writeFile(artworkPath, picture.data)
+    return { artworkPath, artworkMime: picture.format }
+  } })
+  tracksById = new Map(result.tracks.map((track) => [track.id, track]))
+  scanFileStats = result.fileStats
+  const { counters } = result
   const details = []
-  if (!files.length) details.push('No supported audio files found in selected folders.')
+  if (!result.filesFound) details.push('No supported audio files found in selected folders.')
   if (counters.unsupported) details.push(`${counters.unsupported} unsupported file${counters.unsupported === 1 ? '' : 's'} skipped.`)
   if (counters.inaccessible) details.push(`${counters.inaccessible} folder or file${counters.inaccessible === 1 ? '' : 's'} could not be accessed.`)
   if (counters.metadataErrors) details.push(`${counters.metadataErrors} file${counters.metadataErrors === 1 ? '' : 's'} had limited metadata.`)
   await writeStore(preferences)
   return snapshot(preferences, details.join(' ') || undefined)
+  })
 }
 async function selectAndScan(owner, preferences) {
   const result = await dialog.showOpenDialog(owner, { title: 'Add a music folder', properties: ['openDirectory', 'multiSelections'] })
