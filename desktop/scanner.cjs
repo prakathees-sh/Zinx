@@ -1,5 +1,6 @@
 const path = require('node:path')
 const { createHash } = require('node:crypto')
+const { getAlbumGroupKey, getArtistGroupKey } = require('../src/library/grouping.cjs')
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.flac', '.ogg', '.m4a'])
 
@@ -14,20 +15,109 @@ function createScanCoordinator() {
 
 function trackId(filePath) { return createHash('sha1').update(filePath).digest('hex') }
 function hash(value) { return createHash('sha1').update(value).digest('hex') }
+function artistId(name) { return hash(getArtistGroupKey(name)) }
+function albumId(albumArtistName, albumTitle) { return hash(getAlbumGroupKey(albumArtistName, albumTitle)) }
 function within(filePath, folder) {
   const relative = path.relative(folder, filePath)
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
-function fallbackTrack(filePath, old) {
+
+function parseNonNegativeInteger(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
+}
+
+function parseYear(common) {
+  if (typeof common.year === 'number' && Number.isInteger(common.year) && common.year >= 0 && common.year <= 9999) {
+    return common.year
+  }
+  if (typeof common.date === 'string') {
+    const match = common.date.trim().match(/^(\d{4})\b/)
+    if (match) {
+      const year = Number(match[1])
+      if (Number.isInteger(year) && year >= 0 && year <= 9999) return year
+    }
+  }
+  return undefined
+}
+
+function parseArtists(common) {
+  const rawNames = []
+  if (Array.isArray(common.artists) && common.artists.length) {
+    for (const candidate of common.artists) {
+      if (typeof candidate === 'string' && candidate.trim()) rawNames.push(candidate.trim())
+    }
+  }
+  if (!rawNames.length && typeof common.artist === 'string' && common.artist.trim()) {
+    rawNames.push(common.artist.trim())
+  }
+  if (!rawNames.length) rawNames.push('Unknown artist')
+
+  const seen = new Set()
+  const artists = []
+  for (const name of rawNames) {
+    const groupKey = getArtistGroupKey(name)
+    if (seen.has(groupKey)) continue
+    seen.add(groupKey)
+    artists.push({ id: artistId(name), name })
+  }
+  return artists
+}
+
+function extractTrackMetadata(filePath, metadata) {
+  const common = metadata?.common ?? {}
+  const title = (typeof common.title === 'string' && common.title.trim()) || path.basename(filePath, path.extname(filePath))
+  const artists = parseArtists(common)
+  const albumArtist = typeof common.albumartist === 'string' && common.albumartist.trim() ? common.albumartist.trim() : undefined
+  const albumTitle = (typeof common.album === 'string' && common.album.trim()) || 'Unknown album'
+  const primaryAlbumArtist = albumArtist ?? artists[0].name
+  const albumArtistEntry = { id: artistId(primaryAlbumArtist), name: primaryAlbumArtist }
+  const trackNumber = parseNonNegativeInteger(common.track?.no)
+  const discNumber = parseNonNegativeInteger(common.disk?.no)
+  const year = parseYear(common)
+  const genre = Array.isArray(common.genre)
+    ? common.genre.find((item) => typeof item === 'string' && item.trim())?.trim()
+    : undefined
+
+  return {
+    title,
+    artists,
+    album: { id: albumId(primaryAlbumArtist, albumTitle), title: albumTitle, artists: [albumArtistEntry] },
+    durationMs: Math.round((metadata?.format?.duration ?? 0) * 1000),
+    ...(albumArtist !== undefined ? { albumArtist } : {}),
+    ...(trackNumber !== undefined ? { trackNumber } : {}),
+    ...(discNumber !== undefined ? { discNumber } : {}),
+    ...(year !== undefined ? { year } : {}),
+    ...(genre !== undefined ? { genre } : {}),
+    picture: common.picture?.[0],
+  }
+}
+
+function resolveAddedAt(old, now) {
+  if (typeof old?.addedAt === 'number' && Number.isFinite(old.addedAt) && old.addedAt >= 0) return old.addedAt
+  const timestamp = now()
+  return Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : 0
+}
+
+function getCachedStats(id, old, previousStats) {
+  const inMemory = previousStats.get(id)
+  if (inMemory) return inMemory
+  if (typeof old?.fileSize === 'number' && Number.isInteger(old.fileSize) && old.fileSize >= 0 && typeof old?.mtimeMs === 'number' && Number.isFinite(old.mtimeMs) && old.mtimeMs >= 0) {
+    return { size: old.fileSize, modifiedTime: old.mtimeMs }
+  }
+  return undefined
+}
+
+function fallbackTrack(filePath, old, now) {
   return old ?? {
     id: trackId(filePath), title: path.basename(filePath, path.extname(filePath)),
     artists: [{ id: 'unknown-artist', name: 'Unknown artist' }],
     album: { id: 'unknown-album', title: 'Unknown album', artists: [{ id: 'unknown-artist', name: 'Unknown artist' }] },
     durationMs: 0, filePath,
+    addedAt: resolveAddedAt(undefined, now),
   }
 }
 
-async function scanLibrary({ roots, previousTracks, previousStats = new Map(), fs, parseFile, onArtwork }) {
+async function scanLibrary({ roots, previousTracks, previousStats = new Map(), fs, parseFile, onArtwork, now = Date.now }) {
   const counters = { unsupported: 0, inaccessible: 0, metadataErrors: 0, inaccessibleFolders: [], failedRoots: [], successfulRoots: [] }
   const previous = new Map(previousTracks.map((track) => [track.id, track]))
   const fileStats = new Map(previousStats)
@@ -78,26 +168,31 @@ async function scanLibrary({ roots, previousTracks, previousStats = new Map(), f
       if (old) next.set(id, old)
       continue
     }
-    const cached = fileStats.get(id)
-    if (old && cached?.size === stat.size && cached.modifiedTime === stat.mtimeMs) { next.set(id, old); continue }
+    const cached = getCachedStats(id, old, previousStats)
+    if (old && cached?.size === stat.size && cached.modifiedTime === stat.mtimeMs) {
+      next.set(id, old)
+      fileStats.set(id, { size: stat.size, modifiedTime: stat.mtimeMs })
+      continue
+    }
     try {
       const metadata = await parseFile(filePath, { duration: true })
-      const common = metadata.common ?? {}
-      const title = common.title?.trim() || path.basename(filePath, path.extname(filePath))
-      const artistName = common.artist?.trim() || 'Unknown artist'
-      const albumTitle = common.album?.trim() || 'Unknown album'
-      const art = await onArtwork?.(id, common.picture?.[0], old)
-      const artist = { id: hash(artistName), name: artistName }
+      const extracted = extractTrackMetadata(filePath, metadata)
+      const { picture, ...fields } = extracted
+      const art = await onArtwork?.(id, picture, old)
       next.set(id, {
-        id, title, artists: [artist], album: { id: hash(`${artistName}\0${albumTitle}`), title: albumTitle, artists: [artist] },
-        durationMs: Math.round((metadata.format?.duration ?? 0) * 1000), filePath,
+        id,
+        ...fields,
+        filePath,
+        addedAt: resolveAddedAt(old, now),
+        fileSize: stat.size,
+        mtimeMs: stat.mtimeMs,
         ...(art?.artworkPath ? { artworkPath: art.artworkPath } : old?.artworkPath ? { artworkPath: old.artworkPath } : {}),
         ...(art?.artworkMime ? { artworkMime: art.artworkMime } : old?.artworkMime ? { artworkMime: old.artworkMime } : {}),
       })
       fileStats.set(id, { size: stat.size, modifiedTime: stat.mtimeMs })
     } catch {
       counters.metadataErrors += 1
-      next.set(id, fallbackTrack(filePath, old))
+      next.set(id, fallbackTrack(filePath, old, now))
     }
   }
   for (const track of previous.values()) {
@@ -107,4 +202,4 @@ async function scanLibrary({ roots, previousTracks, previousStats = new Map(), f
   return { tracks: [...next.values()], counters, filesFound: files.size, fileStats: retainedStats }
 }
 
-module.exports = { AUDIO_EXTENSIONS, createScanCoordinator, scanLibrary, trackId }
+module.exports = { AUDIO_EXTENSIONS, createScanCoordinator, extractTrackMetadata, scanLibrary, trackId }

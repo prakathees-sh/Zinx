@@ -47,6 +47,11 @@ async function readStore() {
     const stored = await loadStoreFile(getStorePath(), preferencesDefault)
     savedFolders = stored.folders
     tracksById = new Map(stored.tracks.map((track) => [track.id, track]))
+    scanFileStats = new Map(
+      stored.tracks
+        .filter((track) => Number.isInteger(track.fileSize) && track.fileSize >= 0 && Number.isFinite(track.mtimeMs) && track.mtimeMs >= 0)
+        .map((track) => [track.id, { size: track.fileSize, modifiedTime: track.mtimeMs }]),
+    )
     playlists = stored.playlists ?? []
     likedTracks = stored.likedTracks ?? []
     recentHistory = stored.recentHistory ?? []
@@ -92,6 +97,12 @@ function publicTrack(track) {
     sourceId: 'local-library',
     artworkUrl: track.artworkPath ? `zinx-art://track/${track.id}` : undefined,
     audioUrl: `zinx-audio://track/${track.id}`,
+    ...(track.albumArtist !== undefined ? { albumArtist: track.albumArtist } : {}),
+    ...(track.trackNumber !== undefined ? { trackNumber: track.trackNumber } : {}),
+    ...(track.discNumber !== undefined ? { discNumber: track.discNumber } : {}),
+    ...(track.year !== undefined ? { year: track.year } : {}),
+    ...(track.genre !== undefined ? { genre: track.genre } : {}),
+    ...(track.addedAt !== undefined ? { addedAt: track.addedAt } : {}),
   }
 }
 function snapshot(preferences, notice, folderStatuses) {

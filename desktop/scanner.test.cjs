@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const { createScanCoordinator, scanLibrary } = require('./scanner.cjs')
+const { createScanCoordinator, extractTrackMetadata, scanLibrary } = require('./scanner.cjs')
 
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zinx-scanner-'))
@@ -167,4 +167,100 @@ test('concurrent scan calls can be serialized through a shared in-flight promise
   const [a, b] = await Promise.all([first, duplicate])
   assert.equal(parses, 1)
   assert.deepEqual(a.tracks, b.tracks)
+})
+
+test('extracts enriched metadata fields including multiple artists, albumArtist, numbers, year, and genre', async (t) => {
+  const { root, add } = await fixture(t)
+  const file = await add('enriched.flac')
+  const result = await scanLibrary({
+    roots: [root],
+    previousTracks: [],
+    fs: readableFs(),
+    now: () => 1700000000000,
+    parseFile: async () => ({
+      common: {
+        title: 'Midnight Drive',
+        artists: ['Daft Punk', 'Pharrell Williams', 'daft punk'],
+        albumartist: 'Daft Punk',
+        album: 'Random Access Memories',
+        track: { no: 8, of: 13 },
+        disk: { no: 1, of: 2 },
+        year: 2013,
+        genre: ['  Electronic  ', 'Disco'],
+      },
+      format: { duration: 369.4 },
+    }),
+  })
+  assert.equal(result.tracks.length, 1)
+  const track = result.tracks[0]
+  assert.equal(track.title, 'Midnight Drive')
+  assert.deepEqual(track.artists.map((artist) => artist.name), ['Daft Punk', 'Pharrell Williams'])
+  assert.equal(track.albumArtist, 'Daft Punk')
+  assert.equal(track.album.title, 'Random Access Memories')
+  assert.equal(track.album.artists[0].name, 'Daft Punk')
+  assert.equal(track.trackNumber, 8)
+  assert.equal(track.discNumber, 1)
+  assert.equal(track.year, 2013)
+  assert.equal(track.genre, 'Electronic')
+  assert.equal(track.durationMs, 369400)
+  assert.equal(track.addedAt, 1700000000000)
+  assert.equal(typeof track.fileSize, 'number')
+  assert.equal(typeof track.mtimeMs, 'number')
+  assert.equal(track.filePath, file)
+
+  // Date string fallback when common.year is missing
+  const fromDate = extractTrackMetadata(file, { common: { date: '2021-05-14' }, format: { duration: 10 } })
+  assert.equal(fromDate.year, 2021)
+})
+
+test('persisted fileSize and mtimeMs reuse cache across restarts and preserve addedAt on re-parse', async (t) => {
+  const { root, add } = await fixture(t)
+  const file = await add('track.mp3', 'original audio')
+  let parses = 0
+  let clock = 1000
+  const parseFile = async () => {
+    parses += 1
+    return { common: { title: `parse-${parses}`, artist: 'Artist', album: 'Album' }, format: { duration: 5 } }
+  }
+
+  const first = await scanLibrary({ roots: [root], previousTracks: [], fs: readableFs(), parseFile, now: () => clock })
+  assert.equal(parses, 1)
+  assert.equal(first.tracks[0].addedAt, 1000)
+
+  // Simulate restart: previousStats is empty, only persisted track records remain
+  clock = 2000
+  const afterRestart = await scanLibrary({ roots: [root], previousTracks: first.tracks, previousStats: new Map(), fs: readableFs(), parseFile, now: () => clock })
+  assert.equal(parses, 1)
+  assert.equal(afterRestart.tracks[0].title, 'parse-1')
+  assert.equal(afterRestart.tracks[0].addedAt, 1000)
+
+  // Modify file content (changes size and/or mtimeMs) -> must re-parse and keep original addedAt
+  clock = 3000
+  await fs.writeFile(file, 'updated audio content with new length')
+  const updated = await scanLibrary({ roots: [root], previousTracks: afterRestart.tracks, previousStats: new Map(), fs: readableFs(), parseFile, now: () => clock })
+  assert.equal(parses, 2)
+  assert.equal(updated.tracks[0].title, 'parse-2')
+  assert.equal(updated.tracks[0].addedAt, 1000)
+})
+
+test('case-insensitive artist and album IDs match while preserving original display names', async (t) => {
+  const { root, add } = await fixture(t)
+  await add('a.mp3')
+  await add('b.mp3')
+  const result = await scanLibrary({
+    roots: [root],
+    previousTracks: [],
+    fs: readableFs(),
+    parseFile: async (file) => file.endsWith('a.mp3')
+      ? { common: { title: 'A', artist: 'Daft Punk', album: 'Discovery' }, format: { duration: 100 } }
+      : { common: { title: 'B', artist: 'daft punk', album: 'discovery' }, format: { duration: 100 } },
+  })
+  const first = result.tracks.find((track) => track.title === 'A')
+  const second = result.tracks.find((track) => track.title === 'B')
+  assert.equal(first.artists[0].id, second.artists[0].id)
+  assert.equal(first.album.id, second.album.id)
+  assert.equal(first.artists[0].name, 'Daft Punk')
+  assert.equal(second.artists[0].name, 'daft punk')
+  assert.equal(first.album.title, 'Discovery')
+  assert.equal(second.album.title, 'discovery')
 })
