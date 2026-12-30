@@ -50,9 +50,10 @@ export default function App() {
   const [recent, setRecent] = useState<string[]>(() => desktop ? [] : recentlyPlayedIds.map((id) => getTrackIdentityKey({ id, sourceId: MOCK_LIBRARY_SOURCE_ID })))
   const [localTracks, setLocalTracks] = useState<Track[]>([])
   const [libraryLoadState, setLibraryLoadState] = useState<'loading' | 'loaded' | 'failed'>(desktop ? 'loading' : 'loaded')
-  const [pendingOperation, setPendingOperation] = useState<'loading' | 'scanning' | 'adding' | null>(desktop ? 'loading' : null)
-  const pendingOperationRef = useRef<'loading' | 'scanning' | 'adding' | null>(desktop ? 'loading' : null)
+  const [pendingOperation, setPendingOperation] = useState<'loading' | 'scanning' | 'rescanning-folder' | 'removing' | 'adding' | null>(desktop ? 'loading' : null)
+  const pendingOperationRef = useRef<'loading' | 'scanning' | 'rescanning-folder' | 'removing' | 'adding' | null>(desktop ? 'loading' : null)
   const [folderStatuses, setFolderStatuses] = useState<FolderAvailability[]>([])
+  const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null)
   const [libraryNotice, setLibraryNotice] = useState('')
   const [libraryError, setLibraryError] = useState('')
   const [playbackError, setPlaybackError] = useState('')
@@ -280,6 +281,20 @@ export default function App() {
     catch { setLibraryError('The selected folders could not be rescanned. Your current library is still available.') }
     finally { pendingOperationRef.current = null; setPendingOperation(null) }
   }
+  async function rescanFolder(folderPath: string) {
+    if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
+    pendingOperationRef.current = 'rescanning-folder'; setPendingOperation('rescanning-folder'); setConfirmRemovePath(null)
+    try { applyLibrarySnapshot(await desktop.rescanFolder(folderPath), true) }
+    catch { setLibraryError('That folder could not be rescanned. Your current library is still available.') }
+    finally { pendingOperationRef.current = null; setPendingOperation(null) }
+  }
+  async function removeMusicFolder(folderPath: string) {
+    if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
+    pendingOperationRef.current = 'removing'; setPendingOperation('removing'); setConfirmRemovePath(null)
+    try { applyLibrarySnapshot(await desktop.removeMusicFolder(folderPath), true) }
+    catch { setLibraryError('That folder could not be removed. Your current library has not been changed.') }
+    finally { pendingOperationRef.current = null; setPendingOperation(null) }
+  }
   async function retryLibraryLoad() {
     if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
     pendingOperationRef.current = 'loading'; setPendingOperation('loading'); setLibraryLoadState('loading'); setLibraryError('')
@@ -365,10 +380,10 @@ export default function App() {
     </aside>
 
     <main className="main-area"><header className="topbar"><div className="history-controls">{!sidebarOpen && <button className="icon-button restore-sidebar" aria-label="Expand sidebar" onClick={() => setSidebarOpen(true)}><Icon name="library" /></button>}<button className="round-button" aria-label="Go back" onClick={() => openPage('Home')}><Icon name="back" size={18} /></button><button className="round-button" aria-label="Go forward" onClick={() => openPage('Search')}><Icon name="forward" size={18} /></button></div><div className="topbar-right"><span className="local-badge"><span />Local mode</span><button className="profile-button" aria-label="ZINX profile">Z</button></div></header>
-      <div className="content-scroll" aria-busy={pendingOperation === 'scanning' || pendingOperation === 'adding'}>
+      <div className="content-scroll" aria-busy={pendingOperation === 'scanning' || pendingOperation === 'rescanning-folder' || pendingOperation === 'removing' || pendingOperation === 'adding'}>
         {messages.map((message) => <div className={`library-notice ${message.role === 'alert' ? 'library-error' : ''} ${message.kind}`} role={message.role} aria-live={message.role === 'alert' ? 'assertive' : 'polite'} aria-atomic="true" key={message.kind}><span>{message.text}</span><button onClick={() => message.kind === 'library-error' ? setLibraryError('') : message.kind === 'playback-error' ? setPlaybackError('') : setLibraryNotice('')} aria-label={`Dismiss ${message.kind.replaceAll('-', ' ')}`}><Icon name="close" size={15} /></button></div>)}
         {operationFeedback && <div className="scan-progress" role="status" aria-live="polite" aria-busy="true"><span className="scan-spinner" aria-hidden="true" />{operationFeedback}</div>}
-        {folderStatuses.length > 0 && <FolderStatusList statuses={folderStatuses} />}
+        {folderStatuses.length > 0 && <FolderStatusList statuses={folderStatuses} pending={Boolean(pendingOperation)} confirmRemovePath={confirmRemovePath} onRequestRemove={(folderPath) => setConfirmRemovePath(folderPath)} onCancelRemove={() => setConfirmRemovePath(null)} onConfirmRemove={removeMusicFolder} onRescan={rescanFolder} />}
         {page === 'Home' && !currentPlaylist && (needsLibraryPanel ? <><PageIntro kicker="YOUR LOCAL LIBRARY" title="Your music starts here" subtitle="Choose a folder to add the music stored on this device." /><LibraryStatePanel state={libraryViewState} notice={libraryNotice} error={libraryError} pending={Boolean(pendingOperation)} onRetry={retryLibraryLoad} onAdd={addMusicFolder} /></> : <><section className="welcome-block"><div className="welcome-copy"><p className="kicker">YOUR SOUND, YOUR SPACE</p><h1>Good evening</h1><p className="welcome-subtitle">A quieter place for all the things you listen to.</p></div><div className="welcome-art"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-core"><span>Z</span></div><div className="art-glint glint-one" /><div className="art-glint glint-two" /></div></section>
           <section className="quick-grid" aria-label="Your library shortcuts">{[['Liked tracks', `${liked.length} saved songs`, 'liked'], ['Recently played', 'Pick up where you left off', 'recent'], ['Made for you', 'A mix from your collection', 'mix']].map(([title, sub, kind]) => <button className={`quick-card quick-${kind}`} key={title} onClick={() => kind === 'liked' ? openPage('Your Library') : playTrack(activeTracks.find((t) => getTrackIdentityKey(t) === recent[0]) ?? activeTracks[0])}><span className="quick-art">{kind === 'liked' ? <Icon name="heart" size={21} /> : kind === 'recent' ? <Icon name="clock" size={21} /> : <span className="quick-spark">✳</span>}</span><span className="quick-copy"><strong>{title}</strong><small>{sub}</small></span><span className="quick-play"><Icon name="play" size={17} /></span></button>)}</section>
           <AlbumSection title="Recently played" subtitle="BACK IN YOUR ROTATION" items={recentAlbumEntries} onAlbum={(entry) => playAlbum(entry.key)} />
@@ -417,8 +432,41 @@ function LibraryStatePanel({ state, notice, error, pending, onRetry, onAdd }: { 
   if (state === 'empty') return <EmptyState title="Your library is empty" copy={notice || 'Add a folder that contains supported audio files to get started.'} actionLabel="Add Music Folder" onAction={onAdd} disabled={pending} />
   return null
 }
-function FolderStatusList({ statuses }: { statuses: FolderAvailability[] }) {
-  return <div className="folder-statuses" role="list" aria-label="Music folder availability">{statuses.map((folder) => <div className={`folder-status folder-${folder.status}`} role="listitem" key={folder.path}><span className="folder-status-path" title={folder.path}>{folder.path}</span><span>{folder.status === 'available' ? 'Available' : folder.status === 'partial' ? 'Partially available' : 'Unavailable'}</span></div>)}</div>
+function FolderStatusList({
+  statuses,
+  pending,
+  confirmRemovePath,
+  onRequestRemove,
+  onCancelRemove,
+  onConfirmRemove,
+  onRescan,
+}: {
+  statuses: FolderAvailability[]
+  pending: boolean
+  confirmRemovePath: string | null
+  onRequestRemove: (folderPath: string) => void
+  onCancelRemove: () => void
+  onConfirmRemove: (folderPath: string) => void
+  onRescan: (folderPath: string) => void
+}) {
+  return <div className="folder-statuses" role="list" aria-label="Music folder availability">{statuses.map((folder) => {
+    const statusLabel = folder.status === 'available' ? 'Available' : folder.status === 'partial' ? 'Partially available' : 'Unavailable'
+    const countLabel = typeof folder.trackCount === 'number' ? `${folder.trackCount} ${folder.trackCount === 1 ? 'track' : 'tracks'}` : null
+    const confirming = confirmRemovePath === folder.path
+    return <div className={`folder-status folder-${folder.status}`} role="listitem" key={folder.path}>
+      <span className="folder-status-path" title={folder.path}>{folder.path}</span>
+      <span className="folder-status-meta">{countLabel && <span className="folder-track-count">{countLabel}</span>}<span>{statusLabel}</span></span>
+      <span className="folder-status-actions">
+        {confirming ? <>
+          <button type="button" className="folder-action folder-action-danger" disabled={pending} aria-label={`Confirm removing ${folder.path} from library`} onClick={() => onConfirmRemove(folder.path)}>Confirm remove</button>
+          <button type="button" className="folder-action" disabled={pending} aria-label={`Cancel removing ${folder.path}`} onClick={onCancelRemove}>Cancel</button>
+        </> : <>
+          <button type="button" className="folder-action" disabled={pending} aria-label={`Rescan folder ${folder.path}`} onClick={() => onRescan(folder.path)}>Rescan</button>
+          <button type="button" className="folder-action" disabled={pending} aria-label={`Remove folder ${folder.path}`} onClick={() => onRequestRemove(folder.path)}>Remove</button>
+        </>}
+      </span>
+    </div>
+  })}</div>
 }
 function EmptyState({ title, copy, actionLabel, onAction, secondaryActionLabel, onSecondaryAction, disabled = false }: { title: string; copy: string; actionLabel?: string; onAction?: () => void; secondaryActionLabel?: string; onSecondaryAction?: () => void; disabled?: boolean }) { return <div className="empty-state"><span><Icon name="disc" size={23} /></span><strong>{title}</strong><p>{copy}</p>{actionLabel && onAction && <button className="empty-action" disabled={disabled} onClick={onAction}><Icon name={actionLabel === 'Retry' ? 'forward' : 'plus'} size={15} />{actionLabel}</button>}{secondaryActionLabel && onSecondaryAction && <button className="empty-action empty-action-secondary" disabled={disabled} onClick={onSecondaryAction}><Icon name="plus" size={15} />{secondaryActionLabel}</button>}</div> }
 function formatTime(seconds: number) { return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` }

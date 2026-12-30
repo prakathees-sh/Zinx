@@ -1,7 +1,7 @@
 import type { FolderAvailability } from './desktopBridge'
 
 export type LibraryViewState = 'loading' | 'failed' | 'empty' | 'populated' | 'partial'
-export type LibraryOperation = 'loading' | 'scanning' | 'adding' | null
+export type LibraryOperation = 'loading' | 'scanning' | 'rescanning-folder' | 'removing' | 'adding' | null
 
 export interface LibraryMessage {
   kind: 'library-error' | 'playback-error' | 'library-notice'

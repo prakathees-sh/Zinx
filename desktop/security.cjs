@@ -1,4 +1,5 @@
 const { URL } = require('node:url')
+const path = require('node:path')
 
 function isTrustedDocumentUrl(rawUrl, developmentOrigin, productionFileUrl) {
   try {
@@ -43,6 +44,15 @@ function protectWebContents(webContents, developmentOrigin, productionFileUrl) {
 
 function validateNoArguments(args) {
   if (args.length !== 0) throw new Error('Invalid request')
+}
+
+function validateFolderPathArgument(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const candidate = args[0]
+  if (typeof candidate !== 'string' || !candidate.trim() || candidate.includes('\0') || !path.isAbsolute(candidate)) {
+    throw new Error('Invalid request')
+  }
+  return candidate
 }
 
 function validatePreferences(value) {
@@ -91,6 +101,7 @@ module.exports = {
   isTrustedIpcSender,
   protectWebContents,
   registerTrustedHandler,
+  validateFolderPathArgument,
   validateNoArguments,
   validatePreferences,
 }

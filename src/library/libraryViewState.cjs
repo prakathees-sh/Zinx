@@ -11,6 +11,8 @@ function canStartLibraryOperation(pendingOperation) {
 
 function getLibraryOperationFeedback(pendingOperation) {
   if (pendingOperation === 'scanning') return 'Scanning selected folders…'
+  if (pendingOperation === 'rescanning-folder') return 'Rescanning folder…'
+  if (pendingOperation === 'removing') return 'Removing folder…'
   if (pendingOperation === 'adding') return 'Adding folder…'
   return null
 }

@@ -264,3 +264,91 @@ test('case-insensitive artist and album IDs match while preserving original disp
   assert.equal(first.album.title, 'Discovery')
   assert.equal(second.album.title, 'discovery')
 })
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+test('scan coordinator queues distinct folder scans FIFO instead of coalescing them', async () => {
+  const coordinate = createScanCoordinator()
+  const events = []
+  const gateA = deferred()
+  const gateB = deferred()
+
+  const scanA = coordinate(async () => {
+    events.push('A:start')
+    await gateA.promise
+    events.push('A:end')
+    return 'result-A'
+  }, 'folder:/music/a')
+
+  const scanB = coordinate(async () => {
+    events.push('B:start')
+    await gateB.promise
+    events.push('B:end')
+    return 'result-B'
+  }, 'folder:/music/b')
+
+  await Promise.resolve()
+  assert.deepEqual(events, ['A:start'])
+  gateA.resolve()
+  gateB.resolve()
+  const [resultA, resultB] = await Promise.all([scanA, scanB])
+  assert.equal(resultA, 'result-A')
+  assert.equal(resultB, 'result-B')
+  assert.deepEqual(events, ['A:start', 'A:end', 'B:start', 'B:end'])
+})
+
+test('scan coordinator keeps full and single-folder scans distinct and supports non-coalescing scans', async () => {
+  const coordinate = createScanCoordinator()
+  const events = []
+  const gateFull = deferred()
+  const gateFolder = deferred()
+  const gateAdd = deferred()
+
+  const full1 = coordinate(async () => {
+    events.push('full:start')
+    await gateFull.promise
+    events.push('full:end')
+    return 'full-result'
+  }, 'full')
+  const fullCoalesced = coordinate(async () => {
+    events.push('full-duplicate:should-not-run')
+    return 'duplicate'
+  }, 'full')
+  const singleFolder = coordinate(async () => {
+    events.push('folder:start')
+    await gateFolder.promise
+    events.push('folder:end')
+    return 'folder-result'
+  }, 'folder:/music/a')
+  const nonCoalescingFull = coordinate(async () => {
+    events.push('add:start')
+    await gateAdd.promise
+    events.push('add:end')
+    return 'add-result'
+  }, null)
+
+  gateFull.resolve()
+  gateFolder.resolve()
+  gateAdd.resolve()
+  const results = await Promise.all([full1, fullCoalesced, singleFolder, nonCoalescingFull])
+  assert.deepEqual(results, ['full-result', 'full-result', 'folder-result', 'add-result'])
+  assert.deepEqual(events, ['full:start', 'full:end', 'folder:start', 'folder:end', 'add:start', 'add:end'])
+})
+
+test('scan coordinator advances queue after a rejected scan', async () => {
+  const coordinate = createScanCoordinator()
+  const gate = deferred()
+  const failing = coordinate(async () => {
+    await gate.promise
+    throw new Error('scan failed')
+  }, 'folder:/music/fail')
+  const next = coordinate(async () => 'recovered', 'folder:/music/ok')
+  gate.resolve()
+  await assert.rejects(() => failing, /scan failed/)
+  assert.equal(await next, 'recovered')
+})

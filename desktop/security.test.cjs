@@ -6,6 +6,7 @@ const {
   isTrustedIpcSender,
   protectWebContents,
   registerTrustedHandler,
+  validateFolderPathArgument,
   validateNoArguments,
   validatePreferences,
 } = require('./security.cjs')
@@ -68,6 +69,19 @@ test('navigation and popup hooks reject untrusted destinations', () => {
 test('library IPC methods reject unexpected arguments', () => {
   assert.doesNotThrow(() => validateNoArguments([]))
   assert.throws(() => validateNoArguments(['/home/user/music']), { message: 'Invalid request' })
+  assert.equal(validateFolderPathArgument(['/home/user/music']), '/home/user/music')
+  for (const args of [
+    [],
+    ['/home/user/music', 'extra'],
+    [''],
+    ['   '],
+    ['relative/music'],
+    ['/home/user/music\0evil'],
+    [123],
+    [null],
+  ]) {
+    assert.throws(() => validateFolderPathArgument(args), { message: 'Invalid request' })
+  }
 })
 
 test('preference validation accepts typed values and rejects malformed objects and paths', () => {

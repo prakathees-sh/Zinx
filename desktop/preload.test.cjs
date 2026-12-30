@@ -21,14 +21,22 @@ test('preload exposes only the frozen ZINX bridge and invokes the intended IPC c
   assert.equal(exposures[0][0], 'zinx')
   const bridge = exposures[0][1]
   assert.equal(Object.isFrozen(bridge), true)
-  assert.deepEqual(Object.keys(bridge).sort(), ['addMusicFolder', 'getLibrary', 'rescanFolders', 'savePreferences'])
+  assert.deepEqual(Object.keys(bridge).sort(), ['addMusicFolder', 'getLibrary', 'removeMusicFolder', 'rescanFolder', 'rescanFolders', 'savePreferences'])
 
   const preferences = { volume: 55, muted: false, shuffle: true, repeat: 0, currentTrackId: null, position: 12 }
   await bridge.getLibrary()
   await bridge.addMusicFolder()
   await bridge.rescanFolders()
+  await bridge.rescanFolder('/music/one')
+  await bridge.removeMusicFolder('/music/one')
   await bridge.savePreferences(preferences)
-  assert.deepEqual(calls.slice(0, 3), [['library:get'], ['library:add-folder'], ['library:rescan']])
-  assert.equal(calls[3][0], 'preferences:save')
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[3][1])), preferences)
+  assert.deepEqual(calls.slice(0, 5), [
+    ['library:get'],
+    ['library:add-folder'],
+    ['library:rescan'],
+    ['library:rescan-folder', '/music/one'],
+    ['library:remove-folder', '/music/one'],
+  ])
+  assert.equal(calls[5][0], 'preferences:save')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[5][1])), preferences)
 })

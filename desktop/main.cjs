@@ -4,12 +4,13 @@ const path = require('node:path')
 const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
-const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateNoArguments, validatePreferences } = require('./security.cjs')
+const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateFolderPathArgument, validateNoArguments, validatePreferences } = require('./security.cjs')
 const { STORE_VERSION, createMutationQueue, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
 const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
 const { cleanupOrphanedArtwork, persistThenCleanup } = require('./artwork.cjs')
 const { reconcilePlayback } = require('../src/library/playbackLifecycle.cjs')
 const { projectFolderStatuses } = require('./folder-status.cjs')
+const { containsPath, countTracksByFolder, findSavedFolder, mergeSingleFolderScan, normalizeComparablePath, reconcileScanWithSavedFolders, removeFolderFromLibrary } = require('./folders.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'zinx-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -31,6 +32,7 @@ const preferencesDefault = { volume: 68, muted: false, shuffle: false, repeat: 0
 let tracksById = new Map()
 let scanFileStats = new Map()
 let savedFolders = []
+let lastFolderStatuses = new Map()
 let playlists = []
 let likedTracks = []
 let recentHistory = []
@@ -75,17 +77,41 @@ async function readStore() {
     return { preferences: currentPreferences }
   }
 }
-function writeStore(preferences = currentPreferences, options = {}) {
+function writeStoreSnapshot(next, options = {}) {
   if (!storePersistenceAllowed) return Promise.resolve(false)
   return writeStoreAtomic(getStorePath(), {
     version: STORE_VERSION,
+    folders: next.folders,
+    tracks: next.tracks,
+    playlists: next.playlists ?? playlists,
+    likedTracks: next.likedTracks ?? likedTracks,
+    recentHistory: next.recentHistory ?? recentHistory,
+    preferences: next.preferences,
+  }, options).then(() => true)
+}
+function writeStore(preferences = currentPreferences, options = {}) {
+  return writeStoreSnapshot({
     folders: savedFolders,
     tracks: [...tracksById.values()],
-    playlists,
-    likedTracks,
-    recentHistory,
     preferences,
-  }, options).then(() => true)
+  }, options)
+}
+function buildFolderStatuses(roots = savedFolders, tracks = [...tracksById.values()]) {
+  const counts = countTracksByFolder(roots, tracks)
+  return roots.map((folderPath) => ({
+    path: folderPath,
+    status: lastFolderStatuses.get(folderPath) ?? 'available',
+    trackCount: counts.get(folderPath) ?? 0,
+  }))
+}
+function buildScanNotice(result) {
+  const { counters } = result
+  const details = []
+  if (!result.filesFound) details.push('No supported audio files found in selected folders.')
+  if (counters.unsupported) details.push(`${counters.unsupported} unsupported file${counters.unsupported === 1 ? '' : 's'} skipped.`)
+  if (counters.inaccessible) details.push(`${counters.inaccessible} folder or file${counters.inaccessible === 1 ? '' : 's'} could not be accessed.`)
+  if (counters.metadataErrors) details.push(`${counters.metadataErrors} file${counters.metadataErrors === 1 ? '' : 's'} had limited metadata.`)
+  return details.join(' ') || undefined
 }
 function publicTrack(track) {
   return {
@@ -106,39 +132,120 @@ function publicTrack(track) {
   }
 }
 function snapshot(preferences, notice, folderStatuses) {
-  return { folders: [...savedFolders], tracks: [...tracksById.values()].map(publicTrack), preferences, notice, ...(folderStatuses ? { folderStatuses } : {}) }
+  const tracks = [...tracksById.values()]
+  const resolvedStatuses = folderStatuses ?? (savedFolders.length ? buildFolderStatuses(savedFolders, tracks) : undefined)
+  return { folders: [...savedFolders], tracks: tracks.map(publicTrack), preferences, notice, ...(resolvedStatuses ? { folderStatuses: resolvedStatuses } : {}) }
 }
-async function scanLibrary() {
+async function extractArtwork(id, picture) {
+  if (!picture?.data?.length) return undefined
+  await fs.mkdir(getArtworkDirectory(), { recursive: true })
+  const extension = picture.format?.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'img'
+  const artworkPath = path.join(getArtworkDirectory(), `${id}.${extension}`)
+  await fs.writeFile(artworkPath, picture.data)
+  return { artworkPath, artworkMime: picture.format }
+}
+async function scanLibrary({ coalesce = true } = {}) {
+  const scanKey = coalesce ? 'full' : null
   return coordinateScan(async () => {
-  const { parseFile } = await parseMusic
-  const roots = [...savedFolders]
-  const result = await scanFolders({ roots, previousTracks: [...tracksById.values()], previousStats: scanFileStats, fs, parseFile, onArtwork: async (id, picture) => {
-    if (!picture?.data?.length) return undefined
-    await fs.mkdir(getArtworkDirectory(), { recursive: true })
-    const extension = picture.format?.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'img'
-    const artworkPath = path.join(getArtworkDirectory(), `${id}.${extension}`)
-    await fs.writeFile(artworkPath, picture.data)
-    return { artworkPath, artworkMime: picture.format }
-  } })
+    const { parseFile } = await parseMusic
+    const roots = [...savedFolders]
+    const result = await scanFolders({ roots, previousTracks: [...tracksById.values()], previousStats: scanFileStats, fs, parseFile, onArtwork: extractArtwork })
+    return enqueueMutation(async () => {
+      const reconciled = reconcileScanWithSavedFolders({
+        savedFolders,
+        tracks: result.tracks,
+        fileStats: result.fileStats,
+        projectedStatuses: projectFolderStatuses(roots, result.counters),
+      })
+      const nextPreferences = { ...reconcilePlayback(reconciled.tracks, currentPreferences).preferences }
+      const persisted = await persistThenCleanup(
+        () => writeStoreSnapshot({ folders: savedFolders, tracks: reconciled.tracks, preferences: nextPreferences }),
+        async () => {
+          try { await cleanupOrphanedArtwork(getArtworkDirectory(), reconciled.tracks.map((track) => track.artworkPath), fs) }
+          catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
+        },
+      )
+      if (persisted || !storePersistenceAllowed) {
+        tracksById = new Map(reconciled.tracks.map((track) => [track.id, track]))
+        scanFileStats = reconciled.fileStats
+        currentPreferences = nextPreferences
+        lastFolderStatuses = new Map(reconciled.projectedStatuses.map((entry) => [entry.path, entry.status]))
+      }
+      return snapshot({ ...currentPreferences }, buildScanNotice(result), buildFolderStatuses(savedFolders, [...tracksById.values()]))
+    })
+  }, scanKey)
+}
+async function rescanSingleFolder(targetPath) {
+  const matched = findSavedFolder(savedFolders, targetPath)
+  if (!matched) throw new Error('Invalid request')
+  const scanKey = `folder:${normalizeComparablePath(matched)}`
+  return coordinateScan(async () => {
+    const { parseFile } = await parseMusic
+    const stillSavedBeforeScan = findSavedFolder(savedFolders, matched)
+    if (!stillSavedBeforeScan) throw new Error('Invalid request')
+    const previousTracks = [...tracksById.values()].filter((track) => containsPath(stillSavedBeforeScan, track.filePath))
+    const result = await scanFolders({ roots: [stillSavedBeforeScan], previousTracks, previousStats: scanFileStats, fs, parseFile, onArtwork: extractArtwork })
+    return enqueueMutation(async () => {
+      const stillSaved = findSavedFolder(savedFolders, matched)
+      if (!stillSaved) throw new Error('Invalid request')
+      const merged = mergeSingleFolderScan({
+        targetFolder: stillSaved,
+        previousTracks: [...tracksById.values()],
+        scannedTracks: result.tracks,
+        previousStats: scanFileStats,
+        scannedStats: result.fileStats,
+      })
+      const reconciled = reconcileScanWithSavedFolders({
+        savedFolders,
+        tracks: merged.tracks,
+        fileStats: merged.fileStats,
+        projectedStatuses: projectFolderStatuses([stillSaved], result.counters),
+      })
+      const nextPreferences = { ...reconcilePlayback(reconciled.tracks, currentPreferences).preferences }
+      const persisted = await persistThenCleanup(
+        () => writeStoreSnapshot({ folders: savedFolders, tracks: reconciled.tracks, preferences: nextPreferences }),
+        async () => {
+          try { await cleanupOrphanedArtwork(getArtworkDirectory(), reconciled.tracks.map((track) => track.artworkPath), fs) }
+          catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
+        },
+      )
+      if (persisted || !storePersistenceAllowed) {
+        tracksById = new Map(reconciled.tracks.map((track) => [track.id, track]))
+        scanFileStats = reconciled.fileStats
+        currentPreferences = nextPreferences
+        if (reconciled.projectedStatuses[0]) {
+          lastFolderStatuses.set(stillSaved, reconciled.projectedStatuses[0].status)
+        }
+      }
+      return snapshot({ ...currentPreferences }, buildScanNotice(result), buildFolderStatuses(savedFolders, [...tracksById.values()]))
+    })
+  }, scanKey)
+}
+async function removeFolder(targetPath) {
   return enqueueMutation(async () => {
-    tracksById = new Map(result.tracks.map((track) => [track.id, track]))
-    scanFileStats = result.fileStats
-    currentPreferences = { ...reconcilePlayback([...tracksById.values()], currentPreferences).preferences }
-    const { counters } = result
-    const details = []
-    if (!result.filesFound) details.push('No supported audio files found in selected folders.')
-    if (counters.unsupported) details.push(`${counters.unsupported} unsupported file${counters.unsupported === 1 ? '' : 's'} skipped.`)
-    if (counters.inaccessible) details.push(`${counters.inaccessible} folder or file${counters.inaccessible === 1 ? '' : 's'} could not be accessed.`)
-    if (counters.metadataErrors) details.push(`${counters.metadataErrors} file${counters.metadataErrors === 1 ? '' : 's'} had limited metadata.`)
-    await persistThenCleanup(
-      () => writeStore(currentPreferences),
-      async () => {
-        try { await cleanupOrphanedArtwork(getArtworkDirectory(), [...tracksById.values()].map((track) => track.artworkPath), fs) }
-        catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
-      },
-    )
-    return snapshot({ ...currentPreferences }, details.join(' ') || undefined, projectFolderStatuses(roots, counters))
-  })
+    if (!storePersistenceAllowed) throw new Error('Request failed')
+    const matched = findSavedFolder(savedFolders, targetPath)
+    if (!matched) throw new Error('Invalid request')
+    const removal = removeFolderFromLibrary({
+      savedFolders,
+      tracks: [...tracksById.values()],
+      targetFolder: matched,
+    })
+    const nextPreferences = { ...reconcilePlayback(removal.tracks, currentPreferences).preferences }
+    const nextStats = new Map([...scanFileStats].filter(([id]) => removal.tracks.some((track) => track.id === id)))
+    await writeStoreSnapshot({ folders: removal.folders, tracks: removal.tracks, preferences: nextPreferences })
+    savedFolders = removal.folders
+    tracksById = new Map(removal.tracks.map((track) => [track.id, track]))
+    scanFileStats = nextStats
+    currentPreferences = nextPreferences
+    lastFolderStatuses.delete(removal.removedFolder)
+    try { await cleanupOrphanedArtwork(getArtworkDirectory(), removal.tracks.map((track) => track.artworkPath), fs) }
+    catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
+    const removedCount = removal.removedTrackIds.length
+    const notice = removedCount
+      ? `Removed folder and ${removedCount} track${removedCount === 1 ? '' : 's'}.`
+      : 'Removed folder.'
+    return snapshot({ ...currentPreferences }, notice, buildFolderStatuses(savedFolders, removal.tracks))
   })
 }
 async function selectAndScan(owner) {
@@ -147,7 +254,7 @@ async function selectAndScan(owner) {
   await enqueueMutation(() => {
     savedFolders = normalizeFolderPaths([...savedFolders, ...result.filePaths])
   })
-  return scanLibrary()
+  return scanLibrary({ coalesce: false })
 }
 
 function createWindow() {
@@ -204,6 +311,8 @@ app.whenReady().then(async () => {
     return selectAndScan(owner)
   })
   registerTrustedHandler(ipcMain, 'library:rescan', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => scanLibrary())
+  registerTrustedHandler(ipcMain, 'library:rescan-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateFolderPathArgument, (_event, folderPath) => rescanSingleFolder(folderPath))
+  registerTrustedHandler(ipcMain, 'library:remove-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateFolderPathArgument, (_event, folderPath) => removeFolder(folderPath))
   registerTrustedHandler(ipcMain, 'preferences:save', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
     if (args.length !== 1) throw new Error('Invalid request')
     validatePreferences(args[0])

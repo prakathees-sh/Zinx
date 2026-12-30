@@ -154,8 +154,17 @@ button { -webkit-tap-highlight-color: transparent; }
 .scan-spinner { width: 13px; height: 13px; flex: 0 0 13px; border: 2px solid rgba(220,222,225,.25); border-top-color: #d7d8da; border-radius: 50%; animation: scan-spin .8s linear infinite; }
 @keyframes scan-spin { to { transform: rotate(360deg); } }
 .folder-statuses { display: grid; gap: 5px; margin: 0 0 14px; }
-.folder-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 10px; color: #aeb0b4; border: 1px solid rgba(255,255,255,.055); border-radius: 7px; background: rgba(255,255,255,.025); font-size: 9px; }
-.folder-status-path { min-width: 0; overflow: hidden; color: #d1d2d4; text-overflow: ellipsis; white-space: nowrap; }
+.folder-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 10px; color: #aeb0b4; border: 1px solid rgba(255,255,255,.055); border-radius: 7px; background: rgba(255,255,255,.025); font-size: 9px; flex-wrap: wrap; }
+.folder-status-path { flex: 1 1 180px; min-width: 0; overflow: hidden; color: #d1d2d4; text-overflow: ellipsis; white-space: nowrap; }
+.folder-status-meta { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+.folder-track-count { color: #8c8e94; }
+.folder-status-actions { display: inline-flex; align-items: center; gap: 6px; }
+.folder-action { padding: 3px 8px; color: #c6c7ca; border: 1px solid rgba(255,255,255,.1); border-radius: 5px; background: transparent; font-size: 9px; cursor: pointer; }
+.folder-action:hover:not(:disabled) { color: #f2f1ef; border-color: rgba(255,255,255,.22); background: rgba(255,255,255,.06); }
+.folder-action-danger { color: #f1b9b4; border-color: rgba(220,110,100,.32); background: rgba(130,45,40,.16); }
+.folder-action-danger:hover:not(:disabled) { color: #ffd4d0; border-color: rgba(220,110,100,.5); background: rgba(130,45,40,.28); }
+.folder-action:disabled { opacity: .45; cursor: wait; }
+.folder-action:focus-visible { outline: 2px solid #d2d4d7; outline-offset: 2px; }
 .folder-partial,.folder-inaccessible { color: #e0b6a0; }
 .empty-action-secondary { color: #c6c7ca; border: 1px solid rgba(255,255,255,.12); background: transparent; }
 .empty-action:disabled,.chip:disabled { opacity: .5; cursor: wait; }

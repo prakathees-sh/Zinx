@@ -5,11 +5,34 @@ const { getAlbumGroupKey, getArtistGroupKey } = require('../src/library/grouping
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.flac', '.ogg', '.m4a'])
 
 function createScanCoordinator() {
-  let inProgress = null
-  return (operation) => {
-    if (inProgress) return inProgress
-    inProgress = Promise.resolve().then(operation)
-    return inProgress.finally(() => { inProgress = null })
+  let activeKey = null
+  let activePromise = null
+  const pending = []
+
+  function startNext() {
+    if (activePromise || !pending.length) return
+    const next = pending.shift()
+    activeKey = next.key
+    const promise = Promise.resolve().then(next.operation)
+    activePromise = promise
+    promise.then(
+      (value) => next.resolve(value),
+      (error) => next.reject(error),
+    ).finally(() => {
+      activePromise = null
+      activeKey = null
+      startNext()
+    })
+  }
+
+  return (operation, key = 'full') => {
+    if (key !== null && activePromise && activeKey === key && pending.length === 0) {
+      return activePromise
+    }
+    return new Promise((resolve, reject) => {
+      pending.push({ key, operation, resolve, reject })
+      startNext()
+    })
   }
 }
 

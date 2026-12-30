@@ -20,12 +20,15 @@ export interface LibrarySnapshot {
 export interface FolderAvailability {
   path: string
   status: 'available' | 'partial' | 'inaccessible'
+  trackCount?: number
 }
 
 export interface ZinxDesktopBridge {
   getLibrary(): Promise<LibrarySnapshot>
   addMusicFolder(): Promise<LibrarySnapshot | null>
   rescanFolders(): Promise<LibrarySnapshot>
+  rescanFolder(folderPath: string): Promise<LibrarySnapshot>
+  removeMusicFolder(folderPath: string): Promise<LibrarySnapshot>
   savePreferences(preferences: PlayerPreferences): Promise<void>
 }
 
