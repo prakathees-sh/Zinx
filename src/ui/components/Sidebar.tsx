@@ -1,4 +1,5 @@
 import type { NavigationDetail } from '../../library/libraryBrowse.cjs'
+import type { MusicSourceDescriptor } from '../../music-sources/runtime.cjs'
 import type { DisplayPlaylist, Page } from '../types'
 import { Icon } from './Icon'
 import { NavItem } from './Primitives'
@@ -10,6 +11,7 @@ export function Sidebar({
   displayPlaylists,
   libraryLoadState,
   libraryViewState,
+  localSourceStatus,
   onOpenPage,
   onCollapse,
   onCreatePlaylist,
@@ -21,20 +23,25 @@ export function Sidebar({
   displayPlaylists: DisplayPlaylist[]
   libraryLoadState: 'loading' | 'loaded' | 'failed'
   libraryViewState: 'loading' | 'failed' | 'empty' | 'populated' | 'partial'
+  localSourceStatus?: MusicSourceDescriptor | null
   onOpenPage: (next: Page) => void
   onCollapse: () => void
   onCreatePlaylist: () => void
   onOpenPlaylist: (key: string) => void
 }) {
-  const statusLabel = libraryLoadState === 'loading'
-    ? 'Loading library'
-    : libraryLoadState === 'failed'
-      ? 'Library unavailable'
-      : libraryViewState === 'partial'
-        ? 'Some folders unavailable'
-        : libraryViewState === 'empty'
-          ? 'Library is empty'
-          : 'Local library ready'
+  const statusLabel = localSourceStatus?.status === 'failed'
+    ? (localSourceStatus.error?.message ?? 'Library unavailable')
+    : localSourceStatus?.status === 'unavailable'
+      ? 'Local source unavailable'
+      : libraryLoadState === 'loading'
+        ? 'Loading library'
+        : libraryLoadState === 'failed'
+          ? 'Library unavailable'
+          : libraryViewState === 'partial'
+            ? 'Some folders unavailable'
+            : libraryViewState === 'empty'
+              ? 'Library is empty'
+              : 'Local library ready'
 
   return (
     <aside className="sidebar" aria-label="Main navigation">

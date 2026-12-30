@@ -16,8 +16,10 @@ import {
 } from '../library/libraryBrowse.cjs'
 import type { LibrarySortMode } from '../library/libraryBrowse.cjs'
 import type { LibrarySnapshot } from '../library/desktopBridge'
+import { createElectronPlatformAdapter } from '../platform/electronAdapter'
 import { useCollection } from './hooks/useCollection'
 import { useLibrary } from './hooks/useLibrary'
+import { useMusicSources } from './hooks/useMusicSources'
 import { useNavigation } from './hooks/useNavigation'
 import { usePlayback } from './hooks/usePlayback'
 import type { QualifiedAlbumEntry } from './types'
@@ -34,6 +36,7 @@ import { Topbar } from './components/Topbar'
 
 export default function App() {
   const desktop = window.zinx
+  const [platform] = useState(() => createElectronPlatformAdapter(desktop))
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(false)
   const [sort, setSort] = useState<LibrarySortMode>('Recently added')
@@ -49,7 +52,14 @@ export default function App() {
     onSnapshotRef.current(snapshot)
   }, [])
 
-  const library = useLibrary({ desktop, onSnapshot: handleLibrarySnapshot })
+  const library = useLibrary({ platform, onSnapshot: handleLibrarySnapshot })
+
+  const musicSources = useMusicSources({
+    tracks: library.activeTracks,
+    libraryLoadState: library.libraryLoadState,
+    folderStatuses: library.folderStatuses,
+    isDesktop: platform.configuration.hasDesktopBridge,
+  })
 
   const collection = useCollection({
     desktop,
@@ -231,6 +241,7 @@ export default function App() {
         displayPlaylists={collection.displayPlaylists}
         libraryLoadState={library.libraryLoadState}
         libraryViewState={libraryViewState}
+        localSourceStatus={musicSources.localSourceStatus}
         onOpenPage={nav.openPage}
         onCollapse={() => setSidebarOpen(false)}
         onCreatePlaylist={() => { nav.openLibraryFilter('Playlists'); if (desktop) setShowCreatePlaylist(true) }}

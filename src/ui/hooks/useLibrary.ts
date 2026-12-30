@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { tracks as mockTracks } from '../../library/mockData'
 import type { Track } from '../../library/types'
-import type { FolderAvailability, LibrarySnapshot, ZinxDesktopBridge } from '../../library/desktopBridge'
+import type { FolderAvailability, LibrarySnapshot } from '../../library/desktopBridge'
 import { canStartLibraryOperation } from '../../library/libraryViewState.cjs'
+import type { PlatformAdapter } from '../../platform/types'
 import type { PendingOperation } from '../types'
 
 interface UseLibraryOptions {
-  desktop: ZinxDesktopBridge | undefined
+  platform: PlatformAdapter
   onSnapshot: (snapshot: LibrarySnapshot) => void
 }
 
-export function useLibrary({ desktop, onSnapshot }: UseLibraryOptions) {
+export function useLibrary({ platform, onSnapshot }: UseLibraryOptions) {
+  const hasDesktop = Boolean(platform.storage && platform.folders)
   const [localTracks, setLocalTracks] = useState<Track[]>([])
-  const [libraryLoadState, setLibraryLoadState] = useState<'loading' | 'loaded' | 'failed'>(desktop ? 'loading' : 'loaded')
-  const [pendingOperation, setPendingOperation] = useState<PendingOperation>(desktop ? 'loading' : null)
-  const pendingOperationRef = useRef<PendingOperation>(desktop ? 'loading' : null)
+  const [libraryLoadState, setLibraryLoadState] = useState<'loading' | 'loaded' | 'failed'>(hasDesktop ? 'loading' : 'loaded')
+  const [pendingOperation, setPendingOperation] = useState<PendingOperation>(hasDesktop ? 'loading' : null)
+  const pendingOperationRef = useRef<PendingOperation>(hasDesktop ? 'loading' : null)
   const [folderStatuses, setFolderStatuses] = useState<FolderAvailability[]>([])
   const [libraryNotice, setLibraryNotice] = useState('')
   const [libraryError, setLibraryError] = useState('')
@@ -24,7 +26,7 @@ export function useLibrary({ desktop, onSnapshot }: UseLibraryOptions) {
     onSnapshotRef.current = onSnapshot
   }, [onSnapshot])
 
-  const activeTracks = desktop ? localTracks : mockTracks
+  const activeTracks = hasDesktop ? localTracks : mockTracks
 
   const applyLibrarySnapshot = useCallback((snapshot: LibrarySnapshot, announce: boolean) => {
     setLocalTracks(snapshot.tracks)
@@ -36,9 +38,9 @@ export function useLibrary({ desktop, onSnapshot }: UseLibraryOptions) {
   }, [])
 
   useEffect(() => {
-    if (!desktop) return
+    if (!platform.storage) return
     let active = true
-    desktop.getLibrary()
+    platform.storage.loadLibrary()
       .then((snapshot) => {
         if (active) applyLibrarySnapshot(snapshot, false)
       })
@@ -55,10 +57,10 @@ export function useLibrary({ desktop, onSnapshot }: UseLibraryOptions) {
         }
       })
     return () => { active = false }
-  }, [applyLibrarySnapshot, desktop])
+  }, [applyLibrarySnapshot, platform])
 
   const runOperation = useCallback(async (op: Exclude<PendingOperation, null>, task: () => Promise<void>) => {
-    if (!desktop || !canStartLibraryOperation(pendingOperationRef.current)) return
+    if (!hasDesktop || !canStartLibraryOperation(pendingOperationRef.current)) return
     pendingOperationRef.current = op
     setPendingOperation(op)
     try {
@@ -67,51 +69,51 @@ export function useLibrary({ desktop, onSnapshot }: UseLibraryOptions) {
       pendingOperationRef.current = null
       setPendingOperation(null)
     }
-  }, [desktop])
+  }, [hasDesktop])
 
   const addMusicFolder = useCallback(() => runOperation('adding', async () => {
     try {
-      const snapshot = await desktop!.addMusicFolder()
+      const snapshot = await platform.folders!.addMusicFolder()
       if (snapshot) applyLibrarySnapshot(snapshot, true)
     } catch {
       setLibraryError('ZINX could not add that folder. Check its permissions and try again.')
     }
-  }), [applyLibrarySnapshot, desktop, runOperation])
+  }), [applyLibrarySnapshot, platform, runOperation])
 
   const rescanFolders = useCallback(() => runOperation('scanning', async () => {
     try {
-      applyLibrarySnapshot(await desktop!.rescanFolders(), true)
+      applyLibrarySnapshot(await platform.folders!.rescanFolders(), true)
     } catch {
       setLibraryError('The selected folders could not be rescanned. Your current library is still available.')
     }
-  }), [applyLibrarySnapshot, desktop, runOperation])
+  }), [applyLibrarySnapshot, platform, runOperation])
 
   const rescanFolder = useCallback((folderPath: string) => runOperation('rescanning-folder', async () => {
     try {
-      applyLibrarySnapshot(await desktop!.rescanFolder(folderPath), true)
+      applyLibrarySnapshot(await platform.folders!.rescanFolder(folderPath), true)
     } catch {
       setLibraryError('That folder could not be rescanned. Your current library is still available.')
     }
-  }), [applyLibrarySnapshot, desktop, runOperation])
+  }), [applyLibrarySnapshot, platform, runOperation])
 
   const removeMusicFolder = useCallback((folderPath: string) => runOperation('removing', async () => {
     try {
-      applyLibrarySnapshot(await desktop!.removeMusicFolder(folderPath), true)
+      applyLibrarySnapshot(await platform.folders!.removeMusicFolder(folderPath), true)
     } catch {
       setLibraryError('That folder could not be removed. Your current library has not been changed.')
     }
-  }), [applyLibrarySnapshot, desktop, runOperation])
+  }), [applyLibrarySnapshot, platform, runOperation])
 
   const retryLibraryLoad = useCallback(() => runOperation('loading', async () => {
     setLibraryLoadState('loading')
     setLibraryError('')
     try {
-      applyLibrarySnapshot(await desktop!.getLibrary(), false)
+      applyLibrarySnapshot(await platform.storage!.loadLibrary(), false)
     } catch {
       setLibraryLoadState('failed')
       setLibraryError('The local library could not be loaded. Try again or add a music folder.')
     }
-  }), [applyLibrarySnapshot, desktop, runOperation])
+  }), [applyLibrarySnapshot, platform, runOperation])
 
   return {
     activeTracks,
