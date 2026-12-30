@@ -12,6 +12,24 @@ export interface Album {
   releaseDate?: string
 }
 
+export interface SourceTrackRef {
+  sourceId: string
+  id: string
+}
+
+export interface RecentTrackEntry extends SourceTrackRef {
+  playedAt: number
+}
+
+export interface LocalPlaylistRecord {
+  id: string
+  name: string
+  description?: string
+  trackRefs: SourceTrackRef[]
+  createdAt: number
+  updatedAt: number
+}
+
 export interface Track {
   id: string
   title: string
@@ -21,6 +39,12 @@ export interface Track {
   sourceId: string
   artworkUrl?: string
   audioUrl?: string
+  albumArtist?: string
+  trackNumber?: number
+  discNumber?: number
+  year?: number
+  genre?: string
+  addedAt?: number
 }
 
 export interface Playlist {

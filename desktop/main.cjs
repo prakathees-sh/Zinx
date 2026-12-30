@@ -5,7 +5,7 @@ const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
 const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateNoArguments, validatePreferences } = require('./security.cjs')
-const { STORE_VERSION, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
+const { STORE_VERSION, createMutationQueue, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
 const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
 const { cleanupOrphanedArtwork, persistThenCleanup } = require('./artwork.cjs')
 const { reconcilePlayback } = require('../src/library/playbackLifecycle.cjs')
@@ -31,7 +31,11 @@ const preferencesDefault = { volume: 68, muted: false, shuffle: false, repeat: 0
 let tracksById = new Map()
 let scanFileStats = new Map()
 let savedFolders = []
-let persistenceQueue = Promise.resolve()
+let playlists = []
+let likedTracks = []
+let recentHistory = []
+let currentPreferences = { ...preferencesDefault }
+const enqueueMutation = createMutationQueue()
 let storePersistenceAllowed = true
 let mainWindow = null
 const coordinateScan = createScanCoordinator()
@@ -43,23 +47,40 @@ async function readStore() {
     const stored = await loadStoreFile(getStorePath(), preferencesDefault)
     savedFolders = stored.folders
     tracksById = new Map(stored.tracks.map((track) => [track.id, track]))
+    playlists = stored.playlists ?? []
+    likedTracks = stored.likedTracks ?? []
+    recentHistory = stored.recentHistory ?? []
+    currentPreferences = { ...stored.preferences }
     storePersistenceAllowed = !stored.readOnly
     if (stored.recovered) console.warn('ZINX library store contained invalid data; valid records were recovered.')
     if (stored.readOnly) console.warn(`ZINX library store version ${stored.unsupportedVersion} is unsupported; persistence is disabled to protect the existing store.`)
-    return { preferences: stored.preferences }
+    if (stored.migrated && storePersistenceAllowed) {
+      try {
+        await writeStore(currentPreferences, { backupFromVersion: 1 })
+      } catch (error) {
+        storePersistenceAllowed = false
+        console.warn('ZINX library store migration could not be persisted; persistence is disabled to protect the existing store:', error.message)
+      }
+    }
+    return { preferences: currentPreferences }
   } catch (error) {
     storePersistenceAllowed = false
     console.warn('ZINX library store could not be read; persistence is disabled to protect the existing store:', error.message)
-    return { preferences: { ...preferencesDefault } }
+    currentPreferences = { ...preferencesDefault }
+    return { preferences: currentPreferences }
   }
 }
-function writeStore(preferences) {
+function writeStore(preferences = currentPreferences, options = {}) {
   if (!storePersistenceAllowed) return Promise.resolve(false)
-  persistenceQueue = persistenceQueue.catch(() => {}).then(async () => {
-    await writeStoreAtomic(getStorePath(), { version: STORE_VERSION, folders: savedFolders, tracks: [...tracksById.values()], preferences })
-    return true
-  })
-  return persistenceQueue
+  return writeStoreAtomic(getStorePath(), {
+    version: STORE_VERSION,
+    folders: savedFolders,
+    tracks: [...tracksById.values()],
+    playlists,
+    likedTracks,
+    recentHistory,
+    preferences,
+  }, options).then(() => true)
 }
 function publicTrack(track) {
   return {
@@ -76,7 +97,7 @@ function publicTrack(track) {
 function snapshot(preferences, notice, folderStatuses) {
   return { folders: [...savedFolders], tracks: [...tracksById.values()].map(publicTrack), preferences, notice, ...(folderStatuses ? { folderStatuses } : {}) }
 }
-async function scanLibrary(preferences) {
+async function scanLibrary() {
   return coordinateScan(async () => {
   const { parseFile } = await parseMusic
   const roots = [...savedFolders]
@@ -88,30 +109,34 @@ async function scanLibrary(preferences) {
     await fs.writeFile(artworkPath, picture.data)
     return { artworkPath, artworkMime: picture.format }
   } })
-  tracksById = new Map(result.tracks.map((track) => [track.id, track]))
-  scanFileStats = result.fileStats
-  Object.assign(preferences, reconcilePlayback([...tracksById.values()], preferences).preferences)
-  const { counters } = result
-  const details = []
-  if (!result.filesFound) details.push('No supported audio files found in selected folders.')
-  if (counters.unsupported) details.push(`${counters.unsupported} unsupported file${counters.unsupported === 1 ? '' : 's'} skipped.`)
-  if (counters.inaccessible) details.push(`${counters.inaccessible} folder or file${counters.inaccessible === 1 ? '' : 's'} could not be accessed.`)
-  if (counters.metadataErrors) details.push(`${counters.metadataErrors} file${counters.metadataErrors === 1 ? '' : 's'} had limited metadata.`)
-  await persistThenCleanup(
-    () => writeStore(preferences),
-    async () => {
-      try { await cleanupOrphanedArtwork(getArtworkDirectory(), [...tracksById.values()].map((track) => track.artworkPath), fs) }
-      catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
-    },
-  )
-  return snapshot(preferences, details.join(' ') || undefined, projectFolderStatuses(roots, counters))
+  return enqueueMutation(async () => {
+    tracksById = new Map(result.tracks.map((track) => [track.id, track]))
+    scanFileStats = result.fileStats
+    currentPreferences = { ...reconcilePlayback([...tracksById.values()], currentPreferences).preferences }
+    const { counters } = result
+    const details = []
+    if (!result.filesFound) details.push('No supported audio files found in selected folders.')
+    if (counters.unsupported) details.push(`${counters.unsupported} unsupported file${counters.unsupported === 1 ? '' : 's'} skipped.`)
+    if (counters.inaccessible) details.push(`${counters.inaccessible} folder or file${counters.inaccessible === 1 ? '' : 's'} could not be accessed.`)
+    if (counters.metadataErrors) details.push(`${counters.metadataErrors} file${counters.metadataErrors === 1 ? '' : 's'} had limited metadata.`)
+    await persistThenCleanup(
+      () => writeStore(currentPreferences),
+      async () => {
+        try { await cleanupOrphanedArtwork(getArtworkDirectory(), [...tracksById.values()].map((track) => track.artworkPath), fs) }
+        catch (error) { console.warn('ZINX could not clean orphaned artwork:', error.message) }
+      },
+    )
+    return snapshot({ ...currentPreferences }, details.join(' ') || undefined, projectFolderStatuses(roots, counters))
+  })
   })
 }
-async function selectAndScan(owner, preferences) {
+async function selectAndScan(owner) {
   const result = await dialog.showOpenDialog(owner, { title: 'Add a music folder', properties: ['openDirectory', 'multiSelections'] })
   if (result.canceled || !result.filePaths.length) return null
-  savedFolders = normalizeFolderPaths([...savedFolders, ...result.filePaths])
-  return scanLibrary(preferences)
+  await enqueueMutation(() => {
+    savedFolders = normalizeFolderPaths([...savedFolders, ...result.filePaths])
+  })
+  return scanLibrary()
 }
 
 function createWindow() {
@@ -135,7 +160,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  const stored = await readStore()
+  await readStore()
   const policy = contentSecurityPolicy(developmentOrigin)
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType !== 'mainFrame') return callback({})
@@ -161,30 +186,30 @@ app.whenReady().then(async () => {
     }
     catch { return new globalThis.Response(null, { status: 404 }) }
   })
-  registerTrustedHandler(ipcMain, 'library:get', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => snapshot(stored.preferences))
+  registerTrustedHandler(ipcMain, 'library:get', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => snapshot({ ...currentPreferences }))
   registerTrustedHandler(ipcMain, 'library:add-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, (event) => {
     const owner = BrowserWindow.fromWebContents(event.sender)
     if (!owner || owner.isDestroyed()) throw new Error('Request failed')
-    return selectAndScan(owner, stored.preferences)
+    return selectAndScan(owner)
   })
-  registerTrustedHandler(ipcMain, 'library:rescan', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => scanLibrary(stored.preferences))
+  registerTrustedHandler(ipcMain, 'library:rescan', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => scanLibrary())
   registerTrustedHandler(ipcMain, 'preferences:save', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
     if (args.length !== 1) throw new Error('Invalid request')
     validatePreferences(args[0])
-  }, async (_event, value) => {
+  }, async (_event, value) => enqueueMutation(async () => {
     const next = value
     const numericVolume = typeof next.volume === 'number' ? next.volume : Number.NaN
     const numericPosition = typeof next.position === 'number' ? next.position : Number.NaN
-    stored.preferences = {
-      volume: Number.isFinite(numericVolume) ? Math.max(0, Math.min(100, numericVolume)) : stored.preferences.volume,
-      muted: typeof next.muted === 'boolean' ? next.muted : stored.preferences.muted,
-      shuffle: typeof next.shuffle === 'boolean' ? next.shuffle : stored.preferences.shuffle,
-      repeat: [0, 1, 2].includes(next.repeat) ? next.repeat : stored.preferences.repeat,
-      currentTrackId: typeof next.currentTrackId === 'string' || next.currentTrackId === null ? next.currentTrackId : stored.preferences.currentTrackId,
-      position: Number.isFinite(numericPosition) ? Math.max(0, numericPosition) : stored.preferences.position,
+    currentPreferences = {
+      volume: Number.isFinite(numericVolume) ? Math.max(0, Math.min(100, numericVolume)) : currentPreferences.volume,
+      muted: typeof next.muted === 'boolean' ? next.muted : currentPreferences.muted,
+      shuffle: typeof next.shuffle === 'boolean' ? next.shuffle : currentPreferences.shuffle,
+      repeat: [0, 1, 2].includes(next.repeat) ? next.repeat : currentPreferences.repeat,
+      currentTrackId: typeof next.currentTrackId === 'string' || next.currentTrackId === null ? next.currentTrackId : currentPreferences.currentTrackId,
+      position: Number.isFinite(numericPosition) ? Math.max(0, numericPosition) : currentPreferences.position,
     }
-    await writeStore(stored.preferences)
-  })
+    await writeStore(currentPreferences)
+  }))
   createWindow()
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
 })
