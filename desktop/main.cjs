@@ -4,7 +4,30 @@ const path = require('node:path')
 const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
-const { contentSecurityPolicy, protectWebContents, registerTrustedHandler, validateFolderPathArgument, validateNoArguments, validatePreferences } = require('./security.cjs')
+const {
+  contentSecurityPolicy,
+  protectWebContents,
+  registerTrustedHandler,
+  validateCreatePlaylistArgs,
+  validateFolderPathArgument,
+  validateNoArguments,
+  validatePlaylistIdArgs,
+  validatePlaylistTrackArgs,
+  validatePreferences,
+  validateRenamePlaylistArgs,
+  validateReorderPlaylistArgs,
+  validateTrackRefArgs,
+} = require('./security.cjs')
+const {
+  addTrackToPlaylist,
+  createPlaylist,
+  deletePlaylist,
+  recordPlayedTrack,
+  removeTrackFromPlaylist,
+  renamePlaylist,
+  reorderPlaylistTrack,
+  toggleLikedTrack,
+} = require('./collection.cjs')
 const { STORE_VERSION, createMutationQueue, loadStoreFile, normalizeFolderPaths, writeStoreAtomic } = require('./store.cjs')
 const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
 const { cleanupOrphanedArtwork, persistThenCleanup } = require('./artwork.cjs')
@@ -134,7 +157,37 @@ function publicTrack(track) {
 function snapshot(preferences, notice, folderStatuses) {
   const tracks = [...tracksById.values()]
   const resolvedStatuses = folderStatuses ?? (savedFolders.length ? buildFolderStatuses(savedFolders, tracks) : undefined)
-  return { folders: [...savedFolders], tracks: tracks.map(publicTrack), preferences, notice, ...(resolvedStatuses ? { folderStatuses: resolvedStatuses } : {}) }
+  return {
+    folders: [...savedFolders],
+    tracks: tracks.map(publicTrack),
+    playlists: playlists.map((playlist) => ({ ...playlist, trackRefs: playlist.trackRefs.map((ref) => ({ ...ref })) })),
+    likedTracks: likedTracks.map((ref) => ({ ...ref })),
+    recentHistory: recentHistory.map((entry) => ({ ...entry })),
+    preferences,
+    notice,
+    ...(resolvedStatuses ? { folderStatuses: resolvedStatuses } : {}),
+  }
+}
+async function mutateCollection(updater) {
+  return enqueueMutation(async () => {
+    if (!storePersistenceAllowed) throw new Error('Request failed')
+    const next = updater({ playlists, likedTracks, recentHistory })
+    const nextPlaylists = next.playlists ?? playlists
+    const nextLikedTracks = next.likedTracks ?? likedTracks
+    const nextRecentHistory = next.recentHistory ?? recentHistory
+    await writeStoreSnapshot({
+      folders: savedFolders,
+      tracks: [...tracksById.values()],
+      playlists: nextPlaylists,
+      likedTracks: nextLikedTracks,
+      recentHistory: nextRecentHistory,
+      preferences: currentPreferences,
+    })
+    playlists = nextPlaylists
+    likedTracks = nextLikedTracks
+    recentHistory = nextRecentHistory
+    return snapshot({ ...currentPreferences }, next.notice)
+  })
 }
 async function extractArtwork(id, picture) {
   if (!picture?.data?.length) return undefined
@@ -313,6 +366,41 @@ app.whenReady().then(async () => {
   registerTrustedHandler(ipcMain, 'library:rescan', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => scanLibrary())
   registerTrustedHandler(ipcMain, 'library:rescan-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateFolderPathArgument, (_event, folderPath) => rescanSingleFolder(folderPath))
   registerTrustedHandler(ipcMain, 'library:remove-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateFolderPathArgument, (_event, folderPath) => removeFolder(folderPath))
+  registerTrustedHandler(ipcMain, 'collection:create-playlist', () => mainWindow, developmentOrigin, productionFileUrl, validateCreatePlaylistArgs, (_event, input) => mutateCollection((state) => {
+    const result = createPlaylist(state.playlists, input)
+    return { playlists: result.playlists, notice: `Created playlist “${result.playlist.name}”.` }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:rename-playlist', () => mainWindow, developmentOrigin, productionFileUrl, validateRenamePlaylistArgs, (_event, input) => mutateCollection((state) => {
+    const result = renamePlaylist(state.playlists, input)
+    return { playlists: result.playlists, notice: `Renamed playlist to “${result.playlist.name}”.` }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:delete-playlist', () => mainWindow, developmentOrigin, productionFileUrl, validatePlaylistIdArgs, (_event, input) => mutateCollection((state) => {
+    const result = deletePlaylist(state.playlists, input)
+    return { playlists: result.playlists, notice: 'Deleted playlist.' }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:add-playlist-track', () => mainWindow, developmentOrigin, productionFileUrl, validatePlaylistTrackArgs, (_event, input) => mutateCollection((state) => {
+    if (input.trackRef.sourceId === 'local-library' && !tracksById.has(input.trackRef.id)) throw new Error('Invalid request')
+    const result = addTrackToPlaylist(state.playlists, input)
+    return { playlists: result.playlists, notice: result.added ? `Added track to “${result.playlist.name}”.` : `Track is already in “${result.playlist.name}”.` }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:remove-playlist-track', () => mainWindow, developmentOrigin, productionFileUrl, validatePlaylistTrackArgs, (_event, input) => mutateCollection((state) => {
+    const result = removeTrackFromPlaylist(state.playlists, input)
+    return { playlists: result.playlists, notice: result.removed ? `Removed track from “${result.playlist.name}”.` : undefined }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:reorder-playlist-track', () => mainWindow, developmentOrigin, productionFileUrl, validateReorderPlaylistArgs, (_event, input) => mutateCollection((state) => {
+    const result = reorderPlaylistTrack(state.playlists, input)
+    return { playlists: result.playlists }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:toggle-like', () => mainWindow, developmentOrigin, productionFileUrl, validateTrackRefArgs, (_event, trackRef) => mutateCollection((state) => {
+    const result = toggleLikedTrack(state.likedTracks, trackRef)
+    if (result.liked && trackRef.sourceId === 'local-library' && !tracksById.has(trackRef.id)) throw new Error('Invalid request')
+    return { likedTracks: result.likedTracks }
+  }))
+  registerTrustedHandler(ipcMain, 'collection:record-play', () => mainWindow, developmentOrigin, productionFileUrl, validateTrackRefArgs, (_event, trackRef) => mutateCollection((state) => {
+    if (trackRef.sourceId === 'local-library' && !tracksById.has(trackRef.id)) throw new Error('Invalid request')
+    const result = recordPlayedTrack(state.recentHistory, trackRef)
+    return { recentHistory: result.recentHistory }
+  }))
   registerTrustedHandler(ipcMain, 'preferences:save', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
     if (args.length !== 1) throw new Error('Invalid request')
     validatePreferences(args[0])

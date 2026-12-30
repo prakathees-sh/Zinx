@@ -1,5 +1,6 @@
 const { URL } = require('node:url')
 const path = require('node:path')
+const { isValidEntityId, isValidSourceId } = require('../src/library/sourceIdentity.cjs')
 
 function isTrustedDocumentUrl(rawUrl, developmentOrigin, productionFileUrl) {
   try {
@@ -55,6 +56,86 @@ function validateFolderPathArgument(args) {
   return candidate
 }
 
+function isPlainRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function assertAllowedKeys(value, allowed) {
+  if (!isPlainRecord(value) || Object.keys(value).some((key) => !allowed.has(key))) {
+    throw new Error('Invalid request')
+  }
+}
+
+function validateSourceTrackRefValue(value) {
+  assertAllowedKeys(value, new Set(['sourceId', 'id']))
+  if (!isValidSourceId(value.sourceId) || !isValidEntityId(value.id)) {
+    throw new Error('Invalid request')
+  }
+  return value
+}
+
+function validateTrackRefArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  return validateSourceTrackRefValue(args[0])
+}
+
+function validateCreatePlaylistArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['name', 'description']))
+  if (typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120) {
+    throw new Error('Invalid request')
+  }
+  if ('description' in value && value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 500)) {
+    throw new Error('Invalid request')
+  }
+  return value
+}
+
+function validateRenamePlaylistArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['id', 'name', 'description']))
+  if (!isValidEntityId(value.id)) throw new Error('Invalid request')
+  if (typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120) {
+    throw new Error('Invalid request')
+  }
+  if ('description' in value && value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 500)) {
+    throw new Error('Invalid request')
+  }
+  return value
+}
+
+function validatePlaylistIdArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['id']))
+  if (!isValidEntityId(value.id)) throw new Error('Invalid request')
+  return value
+}
+
+function validatePlaylistTrackArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['id', 'trackRef']))
+  if (!isValidEntityId(value.id)) throw new Error('Invalid request')
+  validateSourceTrackRefValue(value.trackRef)
+  return value
+}
+
+function validateReorderPlaylistArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['id', 'fromIndex', 'toIndex']))
+  if (!isValidEntityId(value.id)) throw new Error('Invalid request')
+  if (!Number.isInteger(value.fromIndex) || !Number.isInteger(value.toIndex) || value.fromIndex < 0 || value.toIndex < 0) {
+    throw new Error('Invalid request')
+  }
+  return value
+}
+
 function validatePreferences(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid request')
   const prototype = Object.getPrototypeOf(value)
@@ -101,7 +182,13 @@ module.exports = {
   isTrustedIpcSender,
   protectWebContents,
   registerTrustedHandler,
+  validateCreatePlaylistArgs,
   validateFolderPathArgument,
   validateNoArguments,
+  validatePlaylistIdArgs,
+  validatePlaylistTrackArgs,
   validatePreferences,
+  validateRenamePlaylistArgs,
+  validateReorderPlaylistArgs,
+  validateTrackRefArgs,
 }

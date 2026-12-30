@@ -6,9 +6,15 @@ const {
   isTrustedIpcSender,
   protectWebContents,
   registerTrustedHandler,
+  validateCreatePlaylistArgs,
   validateFolderPathArgument,
   validateNoArguments,
+  validatePlaylistIdArgs,
+  validatePlaylistTrackArgs,
   validatePreferences,
+  validateRenamePlaylistArgs,
+  validateReorderPlaylistArgs,
+  validateTrackRefArgs,
 } = require('./security.cjs')
 
 const developmentOrigin = 'http://127.0.0.1:5173'
@@ -114,4 +120,46 @@ test('content policy keeps production strict and allows only the development ser
   assert.match(developmentPolicy, /http:\/\/127\.0\.0\.1:5173/)
   assert.match(developmentPolicy, /ws:\/\/127\.0\.0\.1:5173/)
   assert.match(developmentPolicy, /object-src 'none'/)
+})
+
+test('collection IPC validators enforce strict shapes and source-qualified track references', () => {
+  const ref = { sourceId: 'local-library', id: 'a'.repeat(40) }
+  assert.doesNotThrow(() => validateCreatePlaylistArgs([{ name: 'Focus' }]))
+  assert.doesNotThrow(() => validateRenamePlaylistArgs([{ id: 'pl-1', name: 'Renamed', description: 'Note' }]))
+  assert.doesNotThrow(() => validatePlaylistIdArgs([{ id: 'pl-1' }]))
+  assert.doesNotThrow(() => validatePlaylistTrackArgs([{ id: 'pl-1', trackRef: ref }]))
+  assert.doesNotThrow(() => validateReorderPlaylistArgs([{ id: 'pl-1', fromIndex: 0, toIndex: 2 }]))
+  assert.doesNotThrow(() => validateTrackRefArgs([ref]))
+
+  for (const fn of [
+    () => validateCreatePlaylistArgs([]),
+    () => validateCreatePlaylistArgs([{ name: 'Ok' }, 'extra']),
+    () => validateCreatePlaylistArgs([{ name: '   ' }]),
+    () => validateCreatePlaylistArgs([{ name: 123 }]),
+    () => validateCreatePlaylistArgs([{ name: 'x'.repeat(121) }]),
+    () => validateCreatePlaylistArgs([{ name: 'Ok', description: 'd'.repeat(501) }]),
+    () => validateCreatePlaylistArgs([{ name: 'Ok', description: null }]),
+    () => validateCreatePlaylistArgs([{ name: 'Ok', extra: true }]),
+    () => validateRenamePlaylistArgs([]),
+    () => validateRenamePlaylistArgs([{ id: 'pl-1', name: 'Ok' }, 'extra']),
+    () => validateRenamePlaylistArgs([{ id: 'bad\0id', name: 'Ok' }]),
+    () => validateRenamePlaylistArgs([{ id: 'pl-1', name: 'Ok', description: 'd'.repeat(501) }]),
+    () => validateRenamePlaylistArgs([{ id: 'pl-1', name: 'Ok', description: 42 }]),
+    () => validateRenamePlaylistArgs([{ id: 'pl-1', name: 'Ok', extra: true }]),
+    () => validatePlaylistIdArgs([]),
+    () => validatePlaylistIdArgs([{ id: '' }]),
+    () => validatePlaylistIdArgs([{ id: 'pl-1', extra: true }]),
+    () => validatePlaylistTrackArgs([]),
+    () => validatePlaylistTrackArgs([{ id: 'pl-1', trackRef: { sourceId: 'bad source', id: 'x' } }]),
+    () => validatePlaylistTrackArgs([{ id: 'pl-1', trackRef: { ...ref, extra: 1 } }]),
+    () => validateReorderPlaylistArgs([]),
+    () => validateReorderPlaylistArgs([{ id: 'pl-1', fromIndex: -1, toIndex: 0 }]),
+    () => validateReorderPlaylistArgs([{ id: 'pl-1', fromIndex: 0.5, toIndex: 1 }]),
+    () => validateReorderPlaylistArgs([{ id: 'pl-1', fromIndex: 0, toIndex: 1, extra: true }]),
+    () => validateTrackRefArgs([]),
+    () => validateTrackRefArgs([{ ...ref, extra: true }]),
+    () => validateTrackRefArgs([ref, 'extra']),
+  ]) {
+    assert.throws(fn, { message: 'Invalid request' })
+  }
 })

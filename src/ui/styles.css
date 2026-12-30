@@ -172,3 +172,18 @@ button { -webkit-tap-highlight-color: transparent; }
 .search-clear:hover { color: #f0f0f1; background: rgba(255,255,255,.07); }
 .track-row.track-selected { background: rgba(255,255,255,.055); }
 .track-row.track-playing .track-number { color: var(--accent); }
+.track-row-wrap { display: flex; align-items: center; gap: 8px; }
+.track-row-wrap .track-row { flex: 1 1 auto; min-width: 0; }
+.track-like-button { flex: 0 0 auto; width: 28px; height: 28px; color: #7e8086; }
+.track-like-button.is-active { color: var(--accent); }
+.track-like-button:hover { color: #f2f1ef; }
+.playlist-add-select { flex: 0 0 auto; max-width: 112px; padding: 4px 6px; color: #b9bbc0; border: 1px solid rgba(255,255,255,.1); border-radius: 6px; background: #1a1b1e; font-size: 9px; cursor: pointer; }
+.playlist-add-select:focus-visible { outline: 2px solid #d2d4d7; outline-offset: 2px; }
+.playlist-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+.playlist-form input { min-width: 180px; flex: 0 1 260px; padding: 7px 10px; color: #f2f1ef; border: 1px solid rgba(255,255,255,.12); border-radius: 7px; background: #1a1b1e; font-size: 11px; }
+.playlist-form input:focus-visible { outline: 2px solid #d2d4d7; outline-offset: 2px; }
+.playlist-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
+.playlist-track-item { display: flex; align-items: center; gap: 8px; }
+.playlist-track-item .track-row { flex: 1 1 auto; min-width: 0; }
+.playlist-track-controls { display: inline-flex; flex: 0 0 auto; gap: 5px; }
+.playlist-missing-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 12px; color: #9a9ba0; border-bottom: 1px solid rgba(255,255,255,.045); font-size: 10px; }

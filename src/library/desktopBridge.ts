@@ -1,4 +1,4 @@
-import type { Track } from './types'
+import type { LocalPlaylistRecord, RecentTrackEntry, SourceTrackRef, Track } from './types'
 
 export interface PlayerPreferences {
   volume: number
@@ -13,6 +13,9 @@ export interface LibrarySnapshot {
   folders: string[]
   folderStatuses?: FolderAvailability[]
   tracks: Track[]
+  playlists?: LocalPlaylistRecord[]
+  likedTracks?: SourceTrackRef[]
+  recentHistory?: RecentTrackEntry[]
   preferences: PlayerPreferences
   notice?: string
 }
@@ -29,6 +32,14 @@ export interface ZinxDesktopBridge {
   rescanFolders(): Promise<LibrarySnapshot>
   rescanFolder(folderPath: string): Promise<LibrarySnapshot>
   removeMusicFolder(folderPath: string): Promise<LibrarySnapshot>
+  createPlaylist(input: { name: string; description?: string }): Promise<LibrarySnapshot>
+  renamePlaylist(input: { id: string; name: string; description?: string }): Promise<LibrarySnapshot>
+  deletePlaylist(input: { id: string }): Promise<LibrarySnapshot>
+  addTrackToPlaylist(input: { id: string; trackRef: SourceTrackRef }): Promise<LibrarySnapshot>
+  removeTrackFromPlaylist(input: { id: string; trackRef: SourceTrackRef }): Promise<LibrarySnapshot>
+  reorderPlaylistTrack(input: { id: string; fromIndex: number; toIndex: number }): Promise<LibrarySnapshot>
+  toggleLikedTrack(trackRef: SourceTrackRef): Promise<LibrarySnapshot>
+  recordPlayedTrack(trackRef: SourceTrackRef): Promise<LibrarySnapshot>
   savePreferences(preferences: PlayerPreferences): Promise<void>
 }
 

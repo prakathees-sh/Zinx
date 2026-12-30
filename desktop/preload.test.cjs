@@ -21,22 +21,54 @@ test('preload exposes only the frozen ZINX bridge and invokes the intended IPC c
   assert.equal(exposures[0][0], 'zinx')
   const bridge = exposures[0][1]
   assert.equal(Object.isFrozen(bridge), true)
-  assert.deepEqual(Object.keys(bridge).sort(), ['addMusicFolder', 'getLibrary', 'removeMusicFolder', 'rescanFolder', 'rescanFolders', 'savePreferences'])
+  assert.deepEqual(Object.keys(bridge).sort(), [
+    'addMusicFolder',
+    'addTrackToPlaylist',
+    'createPlaylist',
+    'deletePlaylist',
+    'getLibrary',
+    'recordPlayedTrack',
+    'removeMusicFolder',
+    'removeTrackFromPlaylist',
+    'renamePlaylist',
+    'reorderPlaylistTrack',
+    'rescanFolder',
+    'rescanFolders',
+    'savePreferences',
+    'toggleLikedTrack',
+  ])
 
   const preferences = { volume: 55, muted: false, shuffle: true, repeat: 0, currentTrackId: null, position: 12 }
+  const trackRef = { sourceId: 'local-library', id: 'a'.repeat(40) }
   await bridge.getLibrary()
   await bridge.addMusicFolder()
   await bridge.rescanFolders()
   await bridge.rescanFolder('/music/one')
   await bridge.removeMusicFolder('/music/one')
+  await bridge.createPlaylist({ name: 'Mix' })
+  await bridge.renamePlaylist({ id: 'pl-1', name: 'Renamed' })
+  await bridge.deletePlaylist({ id: 'pl-1' })
+  await bridge.addTrackToPlaylist({ id: 'pl-1', trackRef })
+  await bridge.removeTrackFromPlaylist({ id: 'pl-1', trackRef })
+  await bridge.reorderPlaylistTrack({ id: 'pl-1', fromIndex: 0, toIndex: 1 })
+  await bridge.toggleLikedTrack(trackRef)
+  await bridge.recordPlayedTrack(trackRef)
   await bridge.savePreferences(preferences)
-  assert.deepEqual(calls.slice(0, 5), [
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(0, 13))), [
     ['library:get'],
     ['library:add-folder'],
     ['library:rescan'],
     ['library:rescan-folder', '/music/one'],
     ['library:remove-folder', '/music/one'],
+    ['collection:create-playlist', { name: 'Mix' }],
+    ['collection:rename-playlist', { id: 'pl-1', name: 'Renamed' }],
+    ['collection:delete-playlist', { id: 'pl-1' }],
+    ['collection:add-playlist-track', { id: 'pl-1', trackRef }],
+    ['collection:remove-playlist-track', { id: 'pl-1', trackRef }],
+    ['collection:reorder-playlist-track', { id: 'pl-1', fromIndex: 0, toIndex: 1 }],
+    ['collection:toggle-like', trackRef],
+    ['collection:record-play', trackRef],
   ])
-  assert.equal(calls[5][0], 'preferences:save')
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[5][1])), preferences)
+  assert.equal(calls[13][0], 'preferences:save')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[13][1])), preferences)
 })
