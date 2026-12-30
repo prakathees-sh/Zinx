@@ -9,14 +9,19 @@ export interface PlaybackPreferences {
   position: number
 }
 
+export const LOCAL_LIBRARY_SOURCE_ID: 'local-library'
+
 export interface ActivePlayback {
   trackId: string | null
+  sourceId?: string | null
+  trackKey?: string | null
   position: number
 }
 
 export type PlaybackSnapshotAction = 'preserve' | 'load' | 'stop'
 
 export function getAudioSourceError(audioUrl: string | undefined): string | null
+export function getLocalPreferenceTrackId(track: Track | null | undefined): string | null
 
 export interface PlaybackEngine {
   load(track: Track, position?: number): boolean

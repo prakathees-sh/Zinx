@@ -6,7 +6,7 @@ import { activateTrackClick, getSearchKeyAction, getSearchPresentation } from '.
 import type { MockAlbum } from '../library/mockData'
 import type { Album, Track } from '../library/types'
 import type { FolderAvailability, LibrarySnapshot, PlayerPreferences } from '../library/desktopBridge'
-import { applyPlaybackSnapshot, getAudioSourceError } from '../library/playbackLifecycle.cjs'
+import { LOCAL_LIBRARY_SOURCE_ID, applyPlaybackSnapshot, getAudioSourceError, getLocalPreferenceTrackId } from '../library/playbackLifecycle.cjs'
 import { canStartLibraryOperation, getLibraryMessages, getLibraryOperationFeedback, getLibraryViewState } from '../library/libraryViewState.cjs'
 import { MOCK_LIBRARY_SOURCE_ID, getAlbumIdentityKey, getMockPlaylistIdentityKey, getTrackIdentityKey } from '../library/rendererIdentity.cjs'
 import { AudioEngine } from '../player/AudioEngine'
@@ -182,13 +182,13 @@ export default function App() {
 
   useEffect(() => {
     if (!desktop || !prefsLoaded) return
-    const preferences: PlayerPreferences = { volume, muted, shuffle, repeat, currentTrackId: selected?.id ?? null, position: progressRef.current }
+    const preferences: PlayerPreferences = { volume, muted, shuffle, repeat, currentTrackId: getLocalPreferenceTrackId(selected), position: progressRef.current }
     void desktop.savePreferences(preferences)
   }, [desktop, prefsLoaded, volume, muted, shuffle, repeat, selected])
 
   useEffect(() => {
     if (!desktop || !prefsLoaded || !playing) return
-    const timer = window.setInterval(() => { void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected?.id ?? null, position: progressRef.current }) }, 15000)
+    const timer = window.setInterval(() => { void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: getLocalPreferenceTrackId(selected), position: progressRef.current }) }, 15000)
     return () => window.clearInterval(timer)
   }, [desktop, prefsLoaded, playing, volume, muted, shuffle, repeat, selected])
 
@@ -250,6 +250,8 @@ export default function App() {
     const activeSnapshot = engine?.getSnapshot()
     const playback = applyPlaybackSnapshot(snapshot.tracks, snapshot.preferences, {
       trackId: trackRef.current?.id ?? null,
+      sourceId: trackRef.current?.sourceId ?? null,
+      trackKey: trackRef.current ? getTrackIdentityKey(trackRef.current) : null,
       position: activeSnapshot?.currentTime ?? progressRef.current,
     }, engine)
     const restored = playback.selected
@@ -300,7 +302,7 @@ export default function App() {
     }
     trackRef.current = playableTrack
     setSelected(track); setProgress(0); setDuration(track.durationMs / 1000); setPlaying(true); setRecent((keys) => [trackKey, ...keys.filter((key) => key !== trackKey)].slice(0, 6))
-    if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: playableTrack.id, position: 0 })
+    if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: getLocalPreferenceTrackId(playableTrack), position: 0 })
   }
   function playAlbum(albumKey: string) {
     const track = activeTracks.find((item) => item.album && getAlbumIdentityKey({ sourceId: item.sourceId, album: item.album }) === albumKey)
@@ -325,10 +327,10 @@ export default function App() {
       engine.pause()
       const position = engine.getSnapshot().currentTime
       progressRef.current = position
-      if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected.id, position })
+      if (desktop) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: getLocalPreferenceTrackId(selected), position })
     } else {
       const selectedKey = getTrackIdentityKey(selected)
-      const playableTrack = activeTracks.find((track) => getTrackIdentityKey(track) === selectedKey && track.audioUrl?.startsWith('zinx-audio://'))
+      const playableTrack = activeTracks.find((track) => getTrackIdentityKey(track) === selectedKey && track.sourceId === LOCAL_LIBRARY_SOURCE_ID && track.audioUrl?.startsWith('zinx-audio://'))
       if (!playableTrack) { setPlaybackError('This track is no longer available in your local library.'); return }
       const sourceError = getAudioSourceError(playableTrack.audioUrl)
       if (sourceError) { setPlaybackError(sourceError); return }
@@ -339,7 +341,7 @@ export default function App() {
     setProgress(position)
     progressRef.current = position
     engine?.seek(position)
-    if (desktop && selected) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: selected.id, position })
+    if (desktop && selected) void desktop.savePreferences({ volume, muted, shuffle, repeat, currentTrackId: getLocalPreferenceTrackId(selected), position })
   }
   function openPage(next: Page) { setPlaylistPage(null); setPage(next) }
   function pageTitle() { return currentPlaylist?.name ?? page }
@@ -378,7 +380,7 @@ export default function App() {
           <div className="library-toolbar"><div className="filter-chips">{(['All', 'Albums', 'Playlists', 'Artists'] as const).map((filter) => <button className={`chip ${libraryFilter === filter ? 'chip-active' : ''}`} aria-pressed={libraryFilter === filter} key={filter} onClick={() => setLibraryFilter(filter)}>{filter}</button>)}</div><div className="library-actions"><label className="sort-select"><span>Sort</span><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option>Recently added</option><option>Alphabetical</option></select></label>{desktop && <><button className="chip" disabled={Boolean(pendingOperation)} onClick={rescanFolders}>Rescan folders</button><button className="chip chip-active" disabled={Boolean(pendingOperation)} onClick={addMusicFolder}>Add folder</button></>}</div></div>
           {needsLibraryPanel ? <LibraryStatePanel state={libraryViewState} notice={libraryNotice} error={libraryError} pending={Boolean(pendingOperation)} onRetry={retryLibraryLoad} onAdd={addMusicFolder} /> : currentPlaylist ? <section className="section-block"><TrackTable items={visibleTracks} selected={selectedTrackKey} playing={playing ? selectedTrackKey : undefined} onPlay={playTrack} /></section>
             : libraryFilter === 'Playlists' ? displayPlaylists.length ? <div className="album-grid library-albums">{displayPlaylists.map((item, i) => { const playlistKey = getMockPlaylistIdentityKey(item); return <button className="album-card" key={playlistKey} onClick={() => setPlaylistPage(playlistKey)}><Cover album={activeAlbums[i]} /><strong>{item.name}</strong><small>Playlist · {item.trackIds.length} tracks</small></button> })}</div> : <EmptyState title="No playlists yet" copy="Local playlists will be available in a later library update." />
-              : libraryFilter === 'Artists' ? <div className="album-grid library-albums">{activeAlbumEntries.map((entry) => <button className="album-card artist-card" key={entry.album.id} onClick={() => playAlbum(entry.key)}><span className="artist-avatar" style={{ '--cover': entry.album.palette } as CSSProperties}>{entry.album.artists[0].name[0]}</span><strong>{entry.album.artists[0].name}</strong><small>Artist</small></button>)}</div>
+              : libraryFilter === 'Artists' ? <div className="album-grid library-albums">{activeAlbumEntries.map((entry) => <button className="album-card artist-card" key={entry.key} onClick={() => playAlbum(entry.key)}><span className="artist-avatar" style={{ '--cover': entry.album.palette } as CSSProperties}>{entry.album.artists[0].name[0]}</span><strong>{entry.album.artists[0].name}</strong><small>Artist</small></button>)}</div>
                 : libraryFilter === 'Albums' ? <div className="album-grid library-albums">{(sort === 'Alphabetical' ? [...activeAlbumEntries].sort((a, b) => a.album.title.localeCompare(b.album.title)) : activeAlbumEntries).map((entry) => <button className="album-card" key={entry.key} onClick={() => playAlbum(entry.key)}><Cover album={entry.album} /><strong>{entry.album.title}</strong><small>Album · {entry.album.artists[0].name}</small></button>)}</div>
                   : visibleTracks.length ? <TrackTable items={sort === 'Alphabetical' ? [...visibleTracks].sort((a, b) => a.title.localeCompare(b.title)) : visibleTracks} selected={selectedTrackKey} playing={playing ? selectedTrackKey : undefined} onPlay={playTrack} /> : <EmptyState title="Your library is empty" copy="Add a music folder to bring in your local tracks." actionLabel="Add Music Folder" onAction={addMusicFolder} />}
         </>}
