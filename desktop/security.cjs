@@ -176,12 +176,63 @@ function contentSecurityPolicy(developmentOrigin) {
   ].join('; ')
 }
 
+function isPathWithinDirectory(candidatePath, directory) {
+  if (typeof candidatePath !== 'string' || typeof directory !== 'string') return false
+  if (!candidatePath || !directory || candidatePath.includes('\0') || directory.includes('\0')) return false
+  if (!path.isAbsolute(candidatePath) || !path.isAbsolute(directory)) return false
+  const resolvedCandidate = path.resolve(candidatePath)
+  const resolvedDirectory = path.resolve(directory)
+  const relative = path.relative(resolvedDirectory, resolvedCandidate)
+  return relative !== '' && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)
+}
+
+async function resolveConfinedRealPath(candidatePath, allowedDirectories, fs) {
+  if (typeof candidatePath !== 'string' || !candidatePath || candidatePath.includes('\0') || !path.isAbsolute(candidatePath)) {
+    return null
+  }
+  if (!Array.isArray(allowedDirectories) || !allowedDirectories.length) return null
+  let realCandidate
+  try {
+    realCandidate = await fs.realpath(candidatePath)
+  } catch {
+    return null
+  }
+  for (const directory of allowedDirectories) {
+    if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory)) continue
+    let realDirectory
+    try {
+      realDirectory = await fs.realpath(directory)
+    } catch {
+      continue
+    }
+    if (isPathWithinDirectory(realCandidate, realDirectory)) {
+      return realCandidate
+    }
+  }
+  return null
+}
+
+function parseProtocolTrackId(rawUrl, expectedScheme) {
+  try {
+    const candidate = new URL(rawUrl)
+    if (candidate.protocol !== `${expectedScheme}:`) return null
+    if (candidate.hostname !== 'track' || candidate.port || candidate.username || candidate.password || candidate.search || candidate.hash) return null
+    if (!/^\/[a-f\d]{40}$/i.test(candidate.pathname)) return null
+    return candidate.pathname.slice(1)
+  } catch {
+    return null
+  }
+}
+
 module.exports = {
   contentSecurityPolicy,
+  isPathWithinDirectory,
   isTrustedDocumentUrl,
   isTrustedIpcSender,
+  parseProtocolTrackId,
   protectWebContents,
   registerTrustedHandler,
+  resolveConfinedRealPath,
   validateCreatePlaylistArgs,
   validateFolderPathArgument,
   validateNoArguments,

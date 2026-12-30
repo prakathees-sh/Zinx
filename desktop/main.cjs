@@ -6,8 +6,10 @@ const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
 const {
   contentSecurityPolicy,
+  parseProtocolTrackId,
   protectWebContents,
   registerTrustedHandler,
+  resolveConfinedRealPath,
   validateCreatePlaylistArgs,
   validateFolderPathArgument,
   validateNoArguments,
@@ -340,18 +342,24 @@ app.whenReady().then(async () => {
     callback({ responseHeaders })
   })
   protocol.handle('zinx-audio', async (request) => {
-    const id = new URL(request.url).pathname.slice(1)
+    const id = parseProtocolTrackId(request.url, 'zinx-audio')
+    if (!id) return new globalThis.Response('Invalid request', { status: 400 })
     const track = tracksById.get(id)
     if (!track?.filePath) return new globalThis.Response('Track not found', { status: 404 })
-    try { return await net.fetch(pathToFileURL(track.filePath).toString(), { headers: request.headers }) }
+    const realAudioPath = await resolveConfinedRealPath(track.filePath, savedFolders, fs)
+    if (!realAudioPath) return new globalThis.Response('Track not found', { status: 404 })
+    try { return await net.fetch(pathToFileURL(realAudioPath).toString(), { headers: request.headers }) }
     catch { return new globalThis.Response('Track is not available', { status: 404 }) }
   })
   protocol.handle('zinx-art', async (request) => {
-    const id = new URL(request.url).pathname.slice(1)
+    const id = parseProtocolTrackId(request.url, 'zinx-art')
+    if (!id) return new globalThis.Response(null, { status: 400 })
     const track = tracksById.get(id)
     if (!track?.artworkPath) return new globalThis.Response(null, { status: 404 })
+    const realArtworkPath = await resolveConfinedRealPath(track.artworkPath, [getArtworkDirectory()], fs)
+    if (!realArtworkPath) return new globalThis.Response(null, { status: 404 })
     try {
-      const stream = createReadStream(track.artworkPath)
+      const stream = createReadStream(realArtworkPath)
       const body = Readable.toWeb(stream)
       return new globalThis.Response(body, { headers: { 'Content-Type': track.artworkMime || 'application/octet-stream', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' } })
     }

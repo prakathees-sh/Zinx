@@ -1,11 +1,17 @@
 const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
 const test = require('node:test')
 const {
   contentSecurityPolicy,
+  isPathWithinDirectory,
   isTrustedDocumentUrl,
   isTrustedIpcSender,
+  parseProtocolTrackId,
   protectWebContents,
   registerTrustedHandler,
+  resolveConfinedRealPath,
   validateCreatePlaylistArgs,
   validateFolderPathArgument,
   validateNoArguments,
@@ -161,5 +167,83 @@ test('collection IPC validators enforce strict shapes and source-qualified track
     () => validateTrackRefArgs([ref, 'extra']),
   ]) {
     assert.throws(fn, { message: 'Invalid request' })
+  }
+})
+
+test('protocol URL parser and path confinement reject malformed URLs and path escapes', () => {
+  const validId = 'a'.repeat(40)
+  assert.equal(parseProtocolTrackId(`zinx-audio://track/${validId}`, 'zinx-audio'), validId)
+  assert.equal(parseProtocolTrackId(`zinx-art://track/${validId}`, 'zinx-art'), validId)
+
+  for (const invalid of [
+    `zinx-art://track/${validId}`,
+    `zinx-audio://other/${validId}`,
+    `zinx-audio://track/not-a-hash`,
+    `zinx-audio://track/${validId}?foo=bar`,
+    `zinx-audio://track/${validId}#frag`,
+    `zinx-audio://user@track/${validId}`,
+    `zinx-audio://track/${validId}/../secret`,
+    'not a url',
+  ]) {
+    assert.equal(parseProtocolTrackId(invalid, 'zinx-audio'), null)
+  }
+
+  assert.equal(isPathWithinDirectory('/tmp/zinx/art/abc.jpg', '/tmp/zinx/art'), true)
+  assert.equal(isPathWithinDirectory('/tmp/zinx/art/../secret.jpg', '/tmp/zinx/art'), false)
+  assert.equal(isPathWithinDirectory('/tmp/zinx/art-evil/abc.jpg', '/tmp/zinx/art'), false)
+  assert.equal(isPathWithinDirectory('/tmp/zinx/art', '/tmp/zinx/art'), false)
+  assert.equal(isPathWithinDirectory('relative/abc.jpg', '/tmp/zinx/art'), false)
+  assert.equal(isPathWithinDirectory('/tmp/zinx/art/abc\0.jpg', '/tmp/zinx/art'), false)
+})
+
+test('resolveConfinedRealPath blocks symlink escapes, missing files, and broken symlinks', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'zinx-realpath-'))
+  try {
+    const musicDir = path.join(tempRoot, 'music')
+    const nestedDir = path.join(musicDir, 'album')
+    const artDir = path.join(tempRoot, 'artwork')
+    const outsideDir = path.join(tempRoot, 'outside')
+    await fs.mkdir(nestedDir, { recursive: true })
+    await fs.mkdir(artDir, { recursive: true })
+    await fs.mkdir(outsideDir, { recursive: true })
+
+    const validAudio = path.join(nestedDir, 'track.mp3')
+    const validArt = path.join(artDir, 'cover.jpg')
+    const outsideAudio = path.join(outsideDir, 'secret.mp3')
+    const outsideArt = path.join(outsideDir, 'secret.jpg')
+    await fs.writeFile(validAudio, 'audio')
+    await fs.writeFile(validArt, 'art')
+    await fs.writeFile(outsideAudio, 'secret-audio')
+    await fs.writeFile(outsideArt, 'secret-art')
+
+    const audioEscapeLink = path.join(musicDir, 'escape.mp3')
+    const artEscapeLink = path.join(artDir, 'escape.jpg')
+    const brokenAudioLink = path.join(musicDir, 'broken.mp3')
+    const brokenArtLink = path.join(artDir, 'broken.jpg')
+    await fs.symlink(outsideAudio, audioEscapeLink)
+    await fs.symlink(outsideArt, artEscapeLink)
+    await fs.symlink(path.join(outsideDir, 'nonexistent.mp3'), brokenAudioLink)
+    await fs.symlink(path.join(outsideDir, 'nonexistent.jpg'), brokenArtLink)
+
+    // Valid files inside authorized directories (including nested folder)
+    assert.equal(await resolveConfinedRealPath(validAudio, [musicDir], fs), await fs.realpath(validAudio))
+    assert.equal(await resolveConfinedRealPath(validArt, [artDir], fs), await fs.realpath(validArt))
+
+    // Symlink escapes outside authorized directories are rejected
+    assert.equal(await resolveConfinedRealPath(audioEscapeLink, [musicDir], fs), null)
+    assert.equal(await resolveConfinedRealPath(artEscapeLink, [artDir], fs), null)
+
+    // Missing files and broken symlinks fail safely
+    assert.equal(await resolveConfinedRealPath(path.join(musicDir, 'missing.mp3'), [musicDir], fs), null)
+    assert.equal(await resolveConfinedRealPath(brokenAudioLink, [musicDir], fs), null)
+    assert.equal(await resolveConfinedRealPath(brokenArtLink, [artDir], fs), null)
+
+    // Traversal, root itself, missing root, and empty allow-list are rejected
+    assert.equal(await resolveConfinedRealPath(path.join(musicDir, '..', 'outside', 'secret.mp3'), [musicDir], fs), null)
+    assert.equal(await resolveConfinedRealPath(musicDir, [musicDir], fs), null)
+    assert.equal(await resolveConfinedRealPath(validAudio, [path.join(tempRoot, 'missing-root')], fs), null)
+    assert.equal(await resolveConfinedRealPath(validAudio, [], fs), null)
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true })
   }
 })
