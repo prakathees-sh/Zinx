@@ -129,6 +129,7 @@ test('invalid or missing identity data is rejected', () => {
   }
 
   assert.throws(() => getTrackIdentityReference({ id: 'track-1' }), /invalid sourceId/)
+  assert.throws(() => getTrackIdentityReference({ sourceId: 'local-library' }), /invalid id/)
   assert.throws(() => getTrackIdentityReference({ id: 'track-1', sourceId: 'bad source' }), /invalid sourceId/)
   assert.throws(() => getTrackIdentityReference({ id: '   ', sourceId: 'local-library' }), /invalid id/)
   assert.throws(() => getTrackIdentityReference({ id: 'bad\u0000id', sourceId: 'local-library' }), /invalid id/)
@@ -136,11 +137,16 @@ test('invalid or missing identity data is rejected', () => {
   assert.throws(() => getAlbumIdentityReference({ id: 'track-1', sourceId: 'local-library' }), /Track album must be an object/)
   assert.throws(() => getAlbumIdentityReference({ id: 'track-1', sourceId: 'local-library', album: null }), /Track album must be an object/)
   assert.throws(() => getAlbumIdentityReference({ id: 'track-1', sourceId: 'local-library', album: [] }), /Track album must be an object/)
+  assert.throws(() => getAlbumIdentityReference({ id: 'track-1', album: { id: 'album-1' } }), /invalid sourceId/)
+  assert.throws(() => getAlbumIdentityReference({ id: 'track-1', sourceId: 'local-library', album: {} }), /invalid id/)
   assert.throws(() => getAlbumIdentityReference({ id: 'track-1', sourceId: 'bad source', album: { id: 'album-1' } }), /invalid sourceId/)
   assert.throws(() => getAlbumIdentityReference({ id: 'track-1', sourceId: 'local-library', album: { id: '' } }), /invalid id/)
 
+  assert.throws(() => getPlaylistIdentityReference(undefined, { id: 'pl-1' }), /invalid sourceId/)
+  assert.throws(() => getPlaylistIdentityReference(null, { id: 'pl-1' }), /invalid sourceId/)
   assert.throws(() => getPlaylistIdentityReference('bad source', { id: 'pl-1' }), /invalid sourceId/)
   assert.throws(() => getPlaylistIdentityReference('', { id: 'pl-1' }), /invalid sourceId/)
+  assert.throws(() => getMockPlaylistIdentityReference({}), /invalid id/)
   assert.throws(() => getMockPlaylistIdentityReference({ id: '  ' }), /invalid id/)
   assert.throws(() => getMockPlaylistIdentityReference({ id: 'has\nnewline' }), /invalid id/)
 })
