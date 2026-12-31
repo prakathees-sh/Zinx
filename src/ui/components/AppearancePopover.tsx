@@ -6,7 +6,17 @@ import {
   normalizeHexColor,
 } from '../theme/themes.cjs'
 import type { AccentMode, AppearancePreferences, MotionMode, ResolvedAppearance } from '../theme/themes.cjs'
+import {
+  LANDING_PAGES,
+  LIBRARY_FILTERS,
+  LIBRARY_SORT_MODES,
+  MAX_CROSSFADE_SECONDS,
+  MIN_CROSSFADE_SECONDS,
+} from '../preferences/userPreferences.cjs'
+import type { UserPreferences } from '../preferences/userPreferences.cjs'
 import { Icon } from './Icon'
+
+type SettingsTab = 'appearance' | 'preferences'
 
 const ACCENT_SOURCE_OPTIONS: Array<{ id: AccentMode; label: string }> = [
   { id: 'artwork', label: 'Artwork' },
@@ -24,6 +34,7 @@ export const AppearancePopover = memo(function AppearancePopover({
   open,
   preferences,
   resolved,
+  userPreferences,
   onClose,
   onThemeChange,
   onAccentModeChange,
@@ -31,10 +42,13 @@ export const AppearancePopover = memo(function AppearancePopover({
   onAmbientGlowChange,
   onReduceMotionChange,
   onReset,
+  onUserPreferencesChange,
+  onResetUserPreferences,
 }: {
   open: boolean
   preferences: AppearancePreferences
   resolved: ResolvedAppearance
+  userPreferences?: UserPreferences
   onClose: () => void
   onThemeChange: (themeId: string) => void
   onAccentModeChange: (mode: AccentMode) => void
@@ -42,11 +56,19 @@ export const AppearancePopover = memo(function AppearancePopover({
   onAmbientGlowChange: (enabled: boolean) => void
   onReduceMotionChange: (mode: MotionMode) => void
   onReset: () => void
+  onUserPreferencesChange?: (patch: Partial<UserPreferences>) => void
+  onResetUserPreferences?: () => void
 }) {
   const titleId = useId()
   const hexInputId = useId()
   const errorId = useId()
+  const appearanceTabId = useId()
+  const preferencesTabId = useId()
+  const appearancePanelId = useId()
+  const preferencesPanelId = useId()
+  const crossfadeId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
   const [hexDraft, setHexDraft] = useState(preferences.customAccent ?? DEFAULT_BRAND_ACCENT)
   const [hexError, setHexError] = useState('')
 
@@ -124,19 +146,48 @@ export const AppearancePopover = memo(function AppearancePopover({
     >
       <div className="appearance-header">
         <div>
-          <p className="kicker">Preferences</p>
-          <h2 id={titleId}>Appearance</h2>
+          <p className="kicker">Settings</p>
+          <h2 id={titleId}>{activeTab === 'appearance' ? 'Appearance' : 'Preferences'}</h2>
         </div>
         <button
           type="button"
           className="icon-button appearance-close"
-          aria-label="Close appearance settings"
+          aria-label="Close settings"
           onClick={onClose}
         >
           <Icon name="close" size={16} />
         </button>
       </div>
 
+      {userPreferences && onUserPreferencesChange && (
+        <div className="appearance-segmented" role="tablist" aria-label="Settings sections">
+          <button
+            id={appearanceTabId}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'appearance'}
+            aria-controls={appearancePanelId}
+            className={`appearance-segment ${activeTab === 'appearance' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('appearance')}
+          >
+            Appearance
+          </button>
+          <button
+            id={preferencesTabId}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'preferences'}
+            aria-controls={preferencesPanelId}
+            className={`appearance-segment ${activeTab === 'preferences' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('preferences')}
+          >
+            Preferences
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'appearance' && (
+        <div id={appearancePanelId} role="tabpanel" aria-labelledby={appearanceTabId} className="appearance-tabpanel">
       <section className="appearance-section" aria-label="Theme">
         <div className="appearance-label-row">
           <span className="appearance-label">Theme</span>
@@ -290,6 +341,140 @@ export const AppearancePopover = memo(function AppearancePopover({
           Reset to default
         </button>
       </footer>
+        </div>
+      )}
+
+      {activeTab === 'preferences' && userPreferences && onUserPreferencesChange && (
+        <div id={preferencesPanelId} role="tabpanel" aria-labelledby={preferencesTabId} className="appearance-tabpanel">
+          <section className="appearance-section" aria-label="Startup behaviour">
+            <span className="appearance-label">Startup</span>
+            <div className="appearance-select-row">
+              <span className="appearance-hex-label">Landing view</span>
+              <select
+                className="appearance-select"
+                aria-label="Default landing view"
+                value={userPreferences.defaultLandingPage}
+                onChange={(event) => onUserPreferencesChange({ defaultLandingPage: event.target.value as UserPreferences['defaultLandingPage'] })}
+              >
+                {LANDING_PAGES.map((pageOption) => (
+                  <option key={pageOption} value={pageOption}>
+                    {pageOption === 'Your Library' ? 'Library' : pageOption}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="appearance-select-row">
+              <span className="appearance-hex-label">Library view</span>
+              <select
+                className="appearance-select"
+                aria-label="Default library view"
+                value={userPreferences.defaultLibraryFilter}
+                onChange={(event) => onUserPreferencesChange({ defaultLibraryFilter: event.target.value as UserPreferences['defaultLibraryFilter'] })}
+              >
+                {LIBRARY_FILTERS.map((filterOption) => (
+                  <option key={filterOption} value={filterOption}>{filterOption}</option>
+                ))}
+              </select>
+            </div>
+            <div className="appearance-toggle-row">
+              <div>
+                <span className="appearance-label">Restore last track</span>
+                <small className="appearance-hint">Resume last track and position on launch</small>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={userPreferences.restoreLastTrack}
+                aria-label="Toggle restore last track on startup"
+                className={`appearance-switch ${userPreferences.restoreLastTrack ? 'is-on' : ''}`}
+                onClick={() => onUserPreferencesChange({ restoreLastTrack: !userPreferences.restoreLastTrack })}
+              >
+                <span className="appearance-switch-thumb" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+
+          <section className="appearance-section" aria-label="Library browsing">
+            <span className="appearance-label">Library</span>
+            <div className="appearance-select-row">
+              <span className="appearance-hex-label">Default sort</span>
+              <select
+                className="appearance-select"
+                aria-label="Default library sort"
+                value={userPreferences.defaultLibrarySort}
+                onChange={(event) => onUserPreferencesChange({ defaultLibrarySort: event.target.value as UserPreferences['defaultLibrarySort'] })}
+              >
+                {LIBRARY_SORT_MODES.map((sortOption) => (
+                  <option key={sortOption} value={sortOption}>{sortOption}</option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          <section className="appearance-section" aria-label="Playback behaviour">
+            <div className="appearance-label-row">
+              <label className="appearance-label" htmlFor={crossfadeId}>Crossfade</label>
+              <span className="appearance-meta">
+                {userPreferences.defaultCrossfadeSeconds === 0 ? 'Off' : `${userPreferences.defaultCrossfadeSeconds}s`}
+              </span>
+            </div>
+            <input
+              id={crossfadeId}
+              type="range"
+              className="appearance-range"
+              min={MIN_CROSSFADE_SECONDS}
+              max={MAX_CROSSFADE_SECONDS}
+              step={1}
+              value={userPreferences.defaultCrossfadeSeconds}
+              onChange={(event) => onUserPreferencesChange({ defaultCrossfadeSeconds: Number(event.target.value) })}
+            />
+          </section>
+
+          <section className="appearance-section" aria-label="Interface behaviour">
+            <span className="appearance-label">Interface</span>
+            <div className="appearance-toggle-row">
+              <div>
+                <span className="appearance-label">Compact sidebar</span>
+                <small className="appearance-hint">Start with sidebar collapsed</small>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={userPreferences.sidebarCollapsedByDefault}
+                aria-label="Toggle start sidebar collapsed"
+                className={`appearance-switch ${userPreferences.sidebarCollapsedByDefault ? 'is-on' : ''}`}
+                onClick={() => onUserPreferencesChange({ sidebarCollapsedByDefault: !userPreferences.sidebarCollapsedByDefault })}
+              >
+                <span className="appearance-switch-thumb" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="appearance-toggle-row">
+              <div>
+                <span className="appearance-label">Auto-open panel</span>
+                <small className="appearance-hint">Show Now Playing when playback starts</small>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={userPreferences.openNowPlayingOnPlay}
+                aria-label="Toggle auto-open Now Playing panel on play"
+                className={`appearance-switch ${userPreferences.openNowPlayingOnPlay ? 'is-on' : ''}`}
+                onClick={() => onUserPreferencesChange({ openNowPlayingOnPlay: !userPreferences.openNowPlayingOnPlay })}
+              >
+                <span className="appearance-switch-thumb" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+
+          {onResetUserPreferences && (
+            <footer className="appearance-footer">
+              <button type="button" className="appearance-reset-btn" onClick={onResetUserPreferences}>
+                Reset preferences
+              </button>
+            </footer>
+          )}
+        </div>
+      )}
     </div>
   )
 })

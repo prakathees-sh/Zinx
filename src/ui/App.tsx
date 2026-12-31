@@ -23,6 +23,9 @@ import { useLibrary } from './hooks/useLibrary'
 import { useMusicSources } from './hooks/useMusicSources'
 import { useNavigation } from './hooks/useNavigation'
 import { usePlayback } from './hooks/usePlayback'
+import { useUserPreferences } from './hooks/useUserPreferences'
+import { resolveInitialRoute } from './preferences/userPreferences.cjs'
+import type { UserPreferences } from './preferences/userPreferences.cjs'
 import type { QualifiedAlbumEntry } from './types'
 import { albumPalette, toMockAlbum } from './utils/format'
 import { AppearancePopover } from './components/AppearancePopover'
@@ -43,16 +46,19 @@ export default function App() {
     androidBridge: window.zinxAndroid,
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
   }))
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const userPrefs = useUserPreferences({ desktop })
+  const [sidebarOpen, setSidebarOpen] = useState(() => !userPrefs.preferences.sidebarCollapsedByDefault)
   const [panelOpen, setPanelOpen] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
-  const [sort, setSort] = useState<LibrarySortMode>('Recently added')
+  const [sort, setSort] = useState<LibrarySortMode>(() => userPrefs.preferences.defaultLibrarySort)
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
   const [artworkAccent, setArtworkAccent] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchFocusRequestedRef = useRef(false)
+  const wasPlayingRef = useRef(false)
+  const initialCrossfadeAppliedRef = useRef(false)
 
-  const nav = useNavigation()
+  const nav = useNavigation(resolveInitialRoute(userPrefs.preferences))
   const onSnapshotRef = useRef<(snapshot: LibrarySnapshot) => void>(() => {})
 
   const handleLibrarySnapshot = useCallback((snapshot: LibrarySnapshot) => {
@@ -97,9 +103,49 @@ export default function App() {
 
   onSnapshotRef.current = (snapshot: LibrarySnapshot) => {
     collection.applyCollectionSnapshot(snapshot)
-    playback.reconcileWithLibrarySnapshot(snapshot)
+    const effectiveSnapshot = userPrefs.preferences.restoreLastTrack
+      ? snapshot
+      : { ...snapshot, preferences: { ...snapshot.preferences, currentTrackId: null, position: 0 } }
+    playback.reconcileWithLibrarySnapshot(effectiveSnapshot)
     appearance.applySnapshotAppearance(snapshot)
+    userPrefs.applySnapshotUserPreferences(snapshot)
   }
+
+  useEffect(() => {
+    if (initialCrossfadeAppliedRef.current) return
+    initialCrossfadeAppliedRef.current = true
+    const seconds = userPrefs.preferences.defaultCrossfadeSeconds
+    if (seconds > 0) {
+      playback.setCrossfade({ enabled: true, durationSeconds: seconds })
+    }
+  }, [playback, userPrefs.preferences.defaultCrossfadeSeconds])
+
+  useEffect(() => {
+    const justStarted = playback.playing && !wasPlayingRef.current
+    wasPlayingRef.current = playback.playing
+    if (justStarted && userPrefs.preferences.openNowPlayingOnPlay) {
+      setPanelOpen(true)
+    }
+  }, [playback.playing, userPrefs.preferences.openNowPlayingOnPlay])
+
+  const handleUserPreferencesChange = useCallback((patch: Partial<UserPreferences>) => {
+    userPrefs.updatePreferences(patch)
+    if (patch.defaultLibrarySort) {
+      setSort(patch.defaultLibrarySort)
+    }
+    if (patch.defaultCrossfadeSeconds !== undefined) {
+      playback.setCrossfade({
+        enabled: patch.defaultCrossfadeSeconds > 0,
+        durationSeconds: patch.defaultCrossfadeSeconds,
+      })
+    }
+  }, [playback, userPrefs])
+
+  const handleResetUserPreferences = useCallback(() => {
+    userPrefs.resetUserPreferences()
+    setSort('Recently added')
+    playback.setCrossfade({ enabled: false, durationSeconds: 0 })
+  }, [playback, userPrefs])
 
   // Derived browsing collections (no duplicated state)
   const aggregatedAlbums = useMemo(() => aggregateAlbums(library.activeTracks), [library.activeTracks])
@@ -296,6 +342,7 @@ export default function App() {
           open={appearanceOpen}
           preferences={appearance.preferences}
           resolved={appearance.resolved}
+          userPreferences={userPrefs.preferences}
           onClose={handleCloseAppearance}
           onThemeChange={appearance.setThemeId}
           onAccentModeChange={appearance.setAccentMode}
@@ -303,6 +350,8 @@ export default function App() {
           onAmbientGlowChange={appearance.setAmbientGlow}
           onReduceMotionChange={appearance.setReduceMotion}
           onReset={appearance.resetAppearance}
+          onUserPreferencesChange={handleUserPreferencesChange}
+          onResetUserPreferences={handleResetUserPreferences}
         />
         <div
           className="content-scroll"

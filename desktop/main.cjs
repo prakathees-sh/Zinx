@@ -5,6 +5,7 @@ const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
 const { sanitizeAppearancePreferences } = require('../src/ui/theme/themes.cjs')
+const { sanitizeUserPreferences } = require('../src/ui/preferences/userPreferences.cjs')
 const {
   contentSecurityPolicy,
   parseProtocolTrackId,
@@ -426,6 +427,7 @@ app.whenReady().then(async () => {
       currentTrackId: typeof next.currentTrackId === 'string' || next.currentTrackId === null ? next.currentTrackId : currentPreferences.currentTrackId,
       position: Number.isFinite(numericPosition) ? Math.max(0, numericPosition) : currentPreferences.position,
       ...('appearance' in next ? { appearance: sanitizeAppearancePreferences(next.appearance) } : {}),
+      ...('userPreferences' in next ? { userPreferences: sanitizeUserPreferences(next.userPreferences) } : {}),
     }
     await writeStore(currentPreferences)
   }))

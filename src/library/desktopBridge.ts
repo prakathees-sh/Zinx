@@ -2,6 +2,7 @@ import type { LocalPlaylistRecord, RecentTrackEntry, SourceTrackRef, Track } fro
 import type { EqualizerConfig } from '../player/equalizer.cjs'
 import type { VisualizerConfig } from '../player/visualizer.cjs'
 import type { AppearancePreferences } from '../ui/theme/themes.cjs'
+import type { UserPreferences } from '../ui/preferences/userPreferences.cjs'
 
 export interface PlayerPreferences {
   volume: number
@@ -13,6 +14,7 @@ export interface PlayerPreferences {
   equalizer?: EqualizerConfig
   visualizer?: VisualizerConfig
   appearance?: AppearancePreferences
+  userPreferences?: UserPreferences
 }
 
 export interface LibrarySnapshot {

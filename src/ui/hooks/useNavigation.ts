@@ -13,8 +13,8 @@ import {
 import type { LibraryFilter, NavigationHistory, NavigationRoute } from '../../library/libraryBrowse.cjs'
 import type { Page } from '../types'
 
-export function useNavigation() {
-  const [navHistory, setNavHistory] = useState<NavigationHistory>(() => createNavigationHistory({ page: 'Home' }))
+export function useNavigation(initialRoute?: NavigationRoute) {
+  const [navHistory, setNavHistory] = useState<NavigationHistory>(() => createNavigationHistory(initialRoute ?? { page: 'Home' }))
   const [query, setQuery] = useState('')
 
   const currentRoute = getCurrentRoute(navHistory)

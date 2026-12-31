@@ -212,6 +212,7 @@ function sanitizePlaylists(rawPlaylists) {
 const { sanitizeEqualizerConfig, validateEqualizerConfig } = require('../src/player/equalizer.cjs')
 const { sanitizeVisualizerConfig, validateVisualizerConfig } = require('../src/player/visualizer.cjs')
 const { sanitizeAppearancePreferences, validateAppearancePreferences } = require('../src/ui/theme/themes.cjs')
+const { sanitizeUserPreferences, validateUserPreferences } = require('../src/ui/preferences/userPreferences.cjs')
 
 function sanitizePreferences(value, defaults) {
   const preferences = { ...defaults }
@@ -225,12 +226,13 @@ function sanitizePreferences(value, defaults) {
   if ('equalizer' in value) preferences.equalizer = sanitizeEqualizerConfig(value.equalizer)
   if ('visualizer' in value) preferences.visualizer = sanitizeVisualizerConfig(value.visualizer)
   if ('appearance' in value) preferences.appearance = sanitizeAppearancePreferences(value.appearance)
+  if ('userPreferences' in value) preferences.userPreferences = sanitizeUserPreferences(value.userPreferences)
   return preferences
 }
 
 function validPreferences(value) {
   if (!isRecord(value)) return false
-  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer', 'visualizer', 'appearance'])
+  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer', 'visualizer', 'appearance', 'userPreferences'])
   if (Object.keys(value).some((key) => !allowed.has(key))) return false
   return (value.volume === undefined || (typeof value.volume === 'number' && Number.isFinite(value.volume) && value.volume >= 0 && value.volume <= 100)) &&
     (value.muted === undefined || typeof value.muted === 'boolean') &&
@@ -240,7 +242,8 @@ function validPreferences(value) {
     (value.position === undefined || (typeof value.position === 'number' && Number.isFinite(value.position) && value.position >= 0)) &&
     (value.equalizer === undefined || validateEqualizerConfig(value.equalizer)) &&
     (value.visualizer === undefined || validateVisualizerConfig(value.visualizer)) &&
-    (value.appearance === undefined || validateAppearancePreferences(value.appearance))
+    (value.appearance === undefined || validateAppearancePreferences(value.appearance)) &&
+    (value.userPreferences === undefined || validateUserPreferences(value.userPreferences))
 }
 
 function recoverBaseRecords(raw, defaults, artworkDirectory) {

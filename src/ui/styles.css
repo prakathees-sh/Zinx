@@ -1467,6 +1467,43 @@ body {
   margin-top: 4px;
 }
 
+/* M9.3 — Preferences tab controls */
+.appearance-tabpanel {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.appearance-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.appearance-select {
+  min-width: 128px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--chrome-border);
+  background: var(--surface-card);
+  color: var(--chrome-highlight);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.appearance-select:hover {
+  border-color: var(--chrome-border-strong);
+}
+
+.appearance-range {
+  width: 100%;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .appearance-footer {
   padding-top: var(--space-3);
   border-top: 1px solid var(--chrome-hairline);
