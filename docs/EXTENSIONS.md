@@ -96,9 +96,19 @@ Extension state is stored under `preferences.extensions` in Store v2 (schema `ve
 - Unknown extensions restored from disk are kept disabled with no granted permissions.
 - Corrupted entries are dropped safely without breaking unrelated Store v2 data.
 
+## Management UI (M9.6)
+
+ZINX provides an **Extensions** tab inside the Settings popover (`src/ui/components/AppearancePopover.tsx` → `src/ui/components/ExtensionsSection.tsx`, backed by `src/ui/hooks/useExtensions.ts`):
+
+- **Installed extensions list**: Displays name, ID, version, description, lifecycle state badge (`Discovered`, `Installed`, `Enabled`, `Disabled`, `Failed`, `Uninstalled`), compatibility status, capability/permission counts, and failure messages.
+- **Manifest installation workflow**: Expand **Install manifest**, paste a JSON manifest, and click **Validate & install**. Invalid JSON or malformed/incompatible manifests are rejected with an inline alert (`role="alert"`) and never registered or executed.
+- **Extension details view**: Shows author, API version, ZINX version range, dependencies, conflicts, declared vs. granted permissions, diagnostics (`lastError`), and available lifecycle actions.
+- **Lifecycle controls**: Respects all `ExtensionLifecycleManager` transition rules. Incompatible extensions cannot be enabled. Uninstalling requires an explicit two-step confirmation (**Uninstall** → **Confirm uninstall** / **Cancel**) and revokes all granted permissions.
+- **Permission approval**: Lists only declared permissions as accessible switches (`role="switch"`). Permissions are **never** automatically granted, and undeclared permissions cannot be granted.
+
 ## Security Boundaries & Current Limitations
 
 - **Electron isolation preserved**: Renderer remains `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`.
 - **No third-party code execution**: ZINX does not use `eval`, `new Function`, arbitrary dynamic `import()`, or load extension code in the Electron main process.
 - **No claimed sandbox**: Because no isolated execution runtime (e.g. hardened worker/VM/process sandbox) has been implemented yet, ZINX does **not** claim to sandbox third-party extension code. Host API enforcement currently protects host adapter calls made through `createExtensionHostApi`.
-- **IPC validation**: `desktop/security.cjs` validates `preferences.extensions` and exports `validateExtensionIdArgs` and `validateExtensionPermissionArgs` for future extension management IPC channels.
+- **Narrowly scoped IPC validation**: `desktop/preload.cjs` and `desktop/main.cjs` expose only `extensions:get-state`, `extensions:revoke-permissions`, and `extensions:uninstall`, each guarded by trusted-sender checks and `desktop/security.cjs` validators (`validateExtensionIdArgs`, `validateExtensionPermissionArgs`, and `validateExtensionState` via `preferences:save`).
