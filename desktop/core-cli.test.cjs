@@ -61,7 +61,8 @@ test('M7.1: platform-neutral core facade exposes shared domain modules cleanly',
 })
 
 test('M7.2: CLI argument parsing handles all commands, flags, REPL tokens, and invalid inputs', () => {
-  assert.deepEqual(parseCliArgs([]), { command: 'help', args: [] })
+  assert.deepEqual(parseCliArgs([]), { command: 'tui', args: [] })
+  assert.deepEqual(parseCliArgs(['tui']), { command: 'tui', args: [] })
   assert.deepEqual(parseCliArgs(['--help']), { command: 'help', args: [] })
   assert.deepEqual(parseCliArgs(['-h']), { command: 'help', args: [] })
   assert.deepEqual(parseCliArgs(['--version']), { command: 'version', args: [] })

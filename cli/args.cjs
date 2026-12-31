@@ -2,7 +2,7 @@
 function parseCliArgs(argv = []) {
   const args = Array.isArray(argv) ? argv.map((value) => String(value)) : []
   if (!args.length) {
-    return { command: 'help', args: [] }
+    return { command: 'tui', args: [] }
   }
 
   const [first, ...rest] = args
@@ -56,6 +56,9 @@ function parseCliArgs(argv = []) {
   }
   if (cmd === 'stop') {
     return { command: 'stop' }
+  }
+  if (cmd === 'tui') {
+    return { command: 'tui', args: [] }
   }
   if (cmd === 'repl' || cmd === 'interactive') {
     return { command: 'repl' }

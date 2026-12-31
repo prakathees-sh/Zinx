@@ -19,6 +19,7 @@ const {
   saveCliQueue,
   scanDirectoryIntoCliStore,
 } = require('./storage.cjs')
+const { runTui } = require('./tui/index.cjs')
 
 const { getTrackIdentityKey } = core.rendererIdentity
 const {
@@ -199,6 +200,16 @@ function createCliRunner(options = {}) {
     if (parsed.command === 'repl') {
       await runRepl()
       return 0
+    }
+
+    if (parsed.command === 'tui') {
+      return await runTui({
+        stdin: options.stdin ?? process.stdin,
+        stdout,
+        paths,
+        audio,
+        version,
+      })
     }
 
     return 1
