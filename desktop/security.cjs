@@ -140,6 +140,28 @@ const { validateEqualizerConfig } = require('../src/player/equalizer.cjs')
 const { validateVisualizerConfig } = require('../src/player/visualizer.cjs')
 const { validateAppearancePreferences } = require('../src/ui/theme/themes.cjs')
 const { validateUserPreferences } = require('../src/ui/preferences/userPreferences.cjs')
+const { isValidExtensionId } = require('../src/extensions/manifest.cjs')
+const { isValidPermission } = require('../src/extensions/permissions.cjs')
+const { validateExtensionState } = require('../src/extensions/stateStorage.cjs')
+
+function validateExtensionIdArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['id']))
+  if (!isValidExtensionId(value.id)) throw new Error('Invalid request')
+  return value
+}
+
+function validateExtensionPermissionArgs(args) {
+  if (args.length !== 1) throw new Error('Invalid request')
+  const value = args[0]
+  assertAllowedKeys(value, new Set(['id', 'permissions']))
+  if (!isValidExtensionId(value.id)) throw new Error('Invalid request')
+  if (!Array.isArray(value.permissions) || value.permissions.some((permission) => !isValidPermission(permission))) {
+    throw new Error('Invalid request')
+  }
+  return value
+}
 
 function validatePreferences(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid request')
@@ -147,7 +169,7 @@ function validatePreferences(value) {
   if (prototype !== Object.prototype && prototype !== null) throw new Error('Invalid request')
 
   const keys = Object.keys(value)
-  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer', 'visualizer', 'appearance', 'userPreferences'])
+  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer', 'visualizer', 'appearance', 'userPreferences', 'extensions'])
   if (!keys.length || keys.some((key) => !allowed.has(key))) throw new Error('Invalid request')
 
   if ('volume' in value && (typeof value.volume !== 'number' || !Number.isFinite(value.volume) || value.volume < 0 || value.volume > 100)) throw new Error('Invalid request')
@@ -160,6 +182,7 @@ function validatePreferences(value) {
   if ('visualizer' in value && !validateVisualizerConfig(value.visualizer)) throw new Error('Invalid request')
   if ('appearance' in value && !validateAppearancePreferences(value.appearance)) throw new Error('Invalid request')
   if ('userPreferences' in value && !validateUserPreferences(value.userPreferences)) throw new Error('Invalid request')
+  if ('extensions' in value && !validateExtensionState(value.extensions)) throw new Error('Invalid request')
 
   return value
 }
@@ -243,6 +266,8 @@ module.exports = {
   registerTrustedHandler,
   resolveConfinedRealPath,
   validateCreatePlaylistArgs,
+  validateExtensionIdArgs,
+  validateExtensionPermissionArgs,
   validateFolderPathArgument,
   validateNoArguments,
   validatePlaylistIdArgs,

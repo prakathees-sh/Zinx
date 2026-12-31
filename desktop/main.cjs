@@ -6,6 +6,7 @@ const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
 const { sanitizeAppearancePreferences } = require('../src/ui/theme/themes.cjs')
 const { sanitizeUserPreferences } = require('../src/ui/preferences/userPreferences.cjs')
+const { migrateExtensionState } = require('../src/extensions/stateStorage.cjs')
 const {
   contentSecurityPolicy,
   parseProtocolTrackId,
@@ -428,6 +429,7 @@ app.whenReady().then(async () => {
       position: Number.isFinite(numericPosition) ? Math.max(0, numericPosition) : currentPreferences.position,
       ...('appearance' in next ? { appearance: sanitizeAppearancePreferences(next.appearance) } : {}),
       ...('userPreferences' in next ? { userPreferences: sanitizeUserPreferences(next.userPreferences) } : {}),
+      ...('extensions' in next ? { extensions: migrateExtensionState(next.extensions) } : {}),
     }
     await writeStore(currentPreferences)
   }))

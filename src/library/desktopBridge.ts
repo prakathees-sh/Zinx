@@ -3,6 +3,7 @@ import type { EqualizerConfig } from '../player/equalizer.cjs'
 import type { VisualizerConfig } from '../player/visualizer.cjs'
 import type { AppearancePreferences } from '../ui/theme/themes.cjs'
 import type { UserPreferences } from '../ui/preferences/userPreferences.cjs'
+import type { PersistedExtensionState } from '../extensions/stateStorage.cjs'
 
 export interface PlayerPreferences {
   volume: number
@@ -15,6 +16,7 @@ export interface PlayerPreferences {
   visualizer?: VisualizerConfig
   appearance?: AppearancePreferences
   userPreferences?: UserPreferences
+  extensions?: PersistedExtensionState
 }
 
 export interface LibrarySnapshot {
