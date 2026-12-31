@@ -16,7 +16,7 @@ import {
 } from '../library/libraryBrowse.cjs'
 import type { LibrarySortMode } from '../library/libraryBrowse.cjs'
 import type { LibrarySnapshot } from '../library/desktopBridge'
-import { createElectronPlatformAdapter } from '../platform/electronAdapter'
+import { resolvePlatformAdapter } from '../platform/resolvePlatformAdapter'
 import { useCollection } from './hooks/useCollection'
 import { useLibrary } from './hooks/useLibrary'
 import { useMusicSources } from './hooks/useMusicSources'
@@ -36,12 +36,16 @@ import { Topbar } from './components/Topbar'
 
 export default function App() {
   const desktop = window.zinx
-  const [platform] = useState(() => createElectronPlatformAdapter(desktop))
+  const [platform] = useState(() => resolvePlatformAdapter({
+    desktopBridge: desktop,
+    androidBridge: window.zinxAndroid,
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+  }))
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(false)
   const [sort, setSort] = useState<LibrarySortMode>('Recently added')
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
-  const [accent, setAccent] = useState('#a7a9ae')
+  const [accent, setAccent] = useState('#8e7cf6')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchFocusRequestedRef = useRef(false)
 
@@ -200,7 +204,7 @@ export default function App() {
   useEffect(() => {
     const selected = playback.selected
     if (!selected?.artworkUrl) {
-      setAccent(selected ? albumPalette(selected.album?.id ?? selected.id) : '#a7a9ae')
+      setAccent(selected ? albumPalette(selected.album?.id ?? selected.id) : '#8e7cf6')
       return
     }
     const image = new Image()
@@ -412,8 +416,10 @@ export default function App() {
           selectedAlbum={selectedAlbum}
           isSelectedLiked={isSelectedLiked}
           playing={playback.playing}
+          transitioning={playback.transitioning}
           queue={playback.queue}
           upcomingTracks={playback.upcomingTracks}
+          crossfade={playback.crossfade}
           equalizer={playback.equalizer}
           visualizer={playback.visualizer}
           audioEffectsSupported={playback.audioEffectsSupported}
@@ -427,6 +433,7 @@ export default function App() {
           onRemoveFromQueue={playback.removeQueueItem}
           onClearUpcoming={playback.clearUpcoming}
           onClearQueue={playback.clearAllQueue}
+          onCrossfadeChange={playback.setCrossfade}
           onEqualizerEnabledChange={playback.setEqualizerEnabled}
           onEqualizerPresetChange={playback.setEqualizerPreset}
           onEqualizerBandChange={playback.setEqualizerBand}

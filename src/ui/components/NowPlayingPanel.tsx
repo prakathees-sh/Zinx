@@ -13,14 +13,20 @@ import {
   MIN_BAND_DB,
   MIN_PREAMP_DB,
 } from '../../player/equalizer.cjs'
-import type { EqualizerConfig, EqualizerPresetId, VisualizerConfig, VisualizerMode } from '../../player/types'
+import type {
+  CrossfadeConfig,
+  EqualizerConfig,
+  EqualizerPresetId,
+  VisualizerConfig,
+  VisualizerMode,
+} from '../../player/types'
 import { MAX_INTENSITY, MIN_INTENSITY, VISUALIZER_MODES } from '../../player/visualizer.cjs'
 import { AudioVisualizer } from './AudioVisualizer'
 import { Icon } from './Icon'
 import { Cover, EmptyState } from './Primitives'
 
 function formatContextLabel(context: PlaybackContext | null): string {
-  if (!context) return 'Playing from your local collection'
+  if (!context) return 'Local collection'
   const typeNames: Record<PlaybackContext['type'], string> = {
     library: 'Library',
     search: 'Search',
@@ -32,8 +38,8 @@ function formatContextLabel(context: PlaybackContext | null): string {
   }
   const typeLabel = typeNames[context.type] ?? context.type
   return context.label && context.label !== typeLabel
-    ? `Playing from ${typeLabel} · ${context.label}`
-    : `Playing from ${typeLabel}`
+    ? `${typeLabel} · ${context.label}`
+    : typeLabel
 }
 
 function formatDb(value: number): string {
@@ -52,8 +58,10 @@ export function NowPlayingPanel({
   selectedAlbum,
   isSelectedLiked,
   playing,
+  transitioning = false,
   queue,
   upcomingTracks,
+  crossfade,
   equalizer,
   visualizer,
   audioEffectsSupported,
@@ -67,6 +75,7 @@ export function NowPlayingPanel({
   onRemoveFromQueue,
   onClearUpcoming,
   onClearQueue,
+  onCrossfadeChange,
   onEqualizerEnabledChange,
   onEqualizerPresetChange,
   onEqualizerBandChange,
@@ -81,8 +90,10 @@ export function NowPlayingPanel({
   selectedAlbum: MockAlbum
   isSelectedLiked: boolean
   playing: boolean
+  transitioning?: boolean
   queue: QueueState
   upcomingTracks: Track[]
+  crossfade?: CrossfadeConfig
   equalizer: EqualizerConfig
   visualizer: VisualizerConfig
   audioEffectsSupported: boolean
@@ -96,6 +107,7 @@ export function NowPlayingPanel({
   onRemoveFromQueue: (trackKey: string) => void
   onClearUpcoming: () => void
   onClearQueue: () => void
+  onCrossfadeChange?: (config: CrossfadeConfig) => void
   onEqualizerEnabledChange: (enabled: boolean) => void
   onEqualizerPresetChange: (presetId: EqualizerPresetId) => void
   onEqualizerBandChange: (bandIndex: number, gainDb: number) => void
@@ -110,56 +122,72 @@ export function NowPlayingPanel({
   const [vizOpen, setVizOpen] = useState(false)
   const controlsDisabled = !audioEffectsSupported || !equalizer.enabled
   const vizDisabled = !analysisSupported || !visualizer.enabled
+  const statusLabel = transitioning ? 'Crossfading' : playing ? 'Playing' : 'Paused'
+
   return (
     <aside className="now-playing-panel" aria-label="Now playing and up next queue">
-      <div className="panel-heading">
-        <span className="eyebrow">Now playing</span>
-        <button className="icon-button" aria-label="Close now playing panel" onClick={onClose}>
-          <Icon name="close" />
+      <div className="panel-ambient" aria-hidden="true" />
+
+      <div className="panel-heading panel-heading-top">
+        <div className="panel-status-group">
+          <span className="eyebrow">Now playing</span>
+          {selected && (
+            <span className={`panel-live-badge ${playing ? 'is-playing' : ''}`}>
+              <i aria-hidden="true" />
+              {statusLabel}
+            </span>
+          )}
+        </div>
+        <button className="icon-button panel-close-button" aria-label="Close now playing panel" onClick={onClose}>
+          <Icon name="close" size={16} />
         </button>
       </div>
+
       {selected ? (
-        <>
-          <div className="panel-art"><Cover album={selectedAlbum} large /></div>
+        <div className="panel-hero">
+          <div className={`panel-art ${playing ? 'is-playing' : ''}`}>
+            <Cover album={selectedAlbum} large />
+          </div>
+
           <div className="panel-track">
-            <div>
+            <div className="panel-track-copy">
               <h2>{selected.title}</h2>
-              <p>{selected.artists.map((a) => a.name).join(', ')}</p>
+              <p className="panel-artist">{selected.artists.map((a) => a.name).join(', ')}</p>
             </div>
             <button
-              className={`icon-button ${isSelectedLiked ? 'is-active' : ''}`}
+              className={`icon-button panel-like-button ${isSelectedLiked ? 'is-active' : ''}`}
               aria-label={isSelectedLiked ? 'Unlike track' : 'Like track'}
               aria-pressed={isSelectedLiked}
               onClick={() => onToggleLike(selected)}
             >
-              <Icon name="heart" />
+              <Icon name="heart" size={18} />
             </button>
           </div>
-          <div className="panel-album">
-            <p className="kicker">FROM THE ALBUM</p>
+
+          <div className="panel-meta-strip">
             <div className="panel-album-row">
-              <Cover album={selectedAlbum} />
-              <div>
+              <Cover album={selectedAlbum} mini />
+              <div className="panel-album-copy">
+                <span className="kicker">Album</span>
                 <strong>{selectedAlbum.title}</strong>
-                <small>{selectedAlbum.releaseDate} · Album</small>
+                <small>{selectedAlbum.releaseDate ? `${selectedAlbum.releaseDate} · ` : ''}{formatContextLabel(queue.context)}</small>
               </div>
             </div>
           </div>
-          <div className="panel-message">
-            <Icon name="music" size={18} />
-            <span>{formatContextLabel(queue.context)}</span>
-          </div>
-        </>
+        </div>
       ) : (
-        <EmptyState title="Nothing playing" copy="Choose a track to get started." />
+        <EmptyState title="Nothing playing" copy="Select a track from your library to illuminate the stage." />
       )}
 
       <section className="up-next-section" aria-label="Up next queue">
         <div className="panel-heading">
-          <span className="eyebrow">Up next ({upcomingTracks.length})</span>
+          <span className="eyebrow">
+            Up next
+            <span className="panel-count-pill">{upcomingTracks.length}</span>
+          </span>
           <div className="up-next-header-actions">
             {upcomingTracks.length > 0 && (
-              <button className="folder-action" type="button" onClick={onClearUpcoming}>Clear upcoming</button>
+              <button className="folder-action" type="button" onClick={onClearUpcoming}>Clear next</button>
             )}
             {queue.items.length > 0 && (
               <button className="folder-action" type="button" onClick={onClearQueue}>Clear all</button>
@@ -180,13 +208,40 @@ export function NowPlayingPanel({
                     onClick={() => onStepQueueTo(queueIndex, track)}
                     aria-label={`Play ${track.title} next`}
                   >
+                    <span className="up-next-index" aria-hidden="true">{offset + 1}</span>
                     <Cover album={track.album as MockAlbum} mini />
-                    <span><strong>{track.title}</strong><small>{artistNames}</small></span>
+                    <span className="up-next-copy">
+                      <strong>{track.title}</strong>
+                      <small>{artistNames}</small>
+                    </span>
                   </button>
                   <div className="up-next-controls">
-                    <button className="folder-action" type="button" disabled={offset === 0} aria-label={`Move ${track.title} up in queue`} onClick={() => onReorderQueue(queueIndex, queueIndex - 1)}>↑</button>
-                    <button className="folder-action" type="button" disabled={offset === upcomingTracks.length - 1} aria-label={`Move ${track.title} down in queue`} onClick={() => onReorderQueue(queueIndex, queueIndex + 1)}>↓</button>
-                    <button className="folder-action" type="button" aria-label={`Remove ${track.title} from queue`} onClick={() => onRemoveFromQueue(trackKey)}>×</button>
+                    <button
+                      className="queue-icon-btn"
+                      type="button"
+                      disabled={offset === 0}
+                      aria-label={`Move ${track.title} up in queue`}
+                      onClick={() => onReorderQueue(queueIndex, queueIndex - 1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      className="queue-icon-btn"
+                      type="button"
+                      disabled={offset === upcomingTracks.length - 1}
+                      aria-label={`Move ${track.title} down in queue`}
+                      onClick={() => onReorderQueue(queueIndex, queueIndex + 1)}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      className="queue-icon-btn queue-remove-btn"
+                      type="button"
+                      aria-label={`Remove ${track.title} from queue`}
+                      onClick={() => onRemoveFromQueue(trackKey)}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
                   </div>
                 </div>
               )
@@ -205,7 +260,7 @@ export function NowPlayingPanel({
             aria-expanded={eqOpen}
             onClick={() => setEqOpen((open) => !open)}
           >
-            <span className="eyebrow">Equalizer</span>
+            <span className="eyebrow">Audio &amp; EQ</span>
             <small>{equalizer.enabled ? (EQUALIZER_PRESETS.find((p) => p.id === equalizer.preset)?.label ?? 'Custom') : 'Bypass'}</small>
           </button>
           <div className="up-next-header-actions">
@@ -225,6 +280,24 @@ export function NowPlayingPanel({
           <div className="eq-body">
             {!audioEffectsSupported && (
               <p className="up-next-empty">Audio effects are unavailable in this runtime.</p>
+            )}
+            {crossfade && onCrossfadeChange && (
+              <div className="crossfade-row">
+                <span className="eq-slider-label">Fade</span>
+                <input
+                  type="range"
+                  aria-label="Crossfade duration in seconds"
+                  min={0}
+                  max={12}
+                  step={1}
+                  value={crossfade.enabled ? crossfade.durationSeconds : 0}
+                  onChange={(event) => {
+                    const seconds = Number(event.target.value)
+                    onCrossfadeChange({ enabled: seconds > 0, durationSeconds: seconds })
+                  }}
+                />
+                <span className="eq-slider-value">{crossfade.enabled ? `${crossfade.durationSeconds}s` : 'Off'}</span>
+              </div>
             )}
             <div className="eq-toolbar">
               <label className="eq-preset-label">
