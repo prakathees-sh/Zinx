@@ -25,6 +25,7 @@ export function SearchView({
   onAddFolder,
   onPlayTrack,
   onQueue,
+  onPlayNext,
   onToggleLike,
   onAddToPlaylist,
 }: {
@@ -45,6 +46,7 @@ export function SearchView({
   onAddFolder: () => void
   onPlayTrack: (track: Track, contextTracks: Track[], context: PlaybackContext) => void
   onQueue: (track: Track) => void
+  onPlayNext?: (track: Track) => void
   onToggleLike: (track: Track) => void
   onAddToPlaylist?: (playlistId: string, track: Track) => void
 }) {
@@ -92,6 +94,7 @@ export function SearchView({
             playing={playingTrackKey}
             onPlay={(track) => onPlayTrack(track, searchResults, { type: 'search', label: query.trim() ? `Search: ${query.trim()}` : 'Search results' })}
             onQueue={onQueue}
+            onPlayNext={onPlayNext}
             likedKeys={likedKeySet}
             onToggleLike={onToggleLike}
             playlists={localPlaylists}

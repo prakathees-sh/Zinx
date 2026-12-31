@@ -51,6 +51,7 @@ export function LibraryView({
   onPlayContextTracks,
   onPlayAlbum,
   onQueue,
+  onPlayNext,
   onToggleLike,
   onCreatePlaylist,
   onRenamePlaylist,
@@ -98,6 +99,7 @@ export function LibraryView({
   onPlayContextTracks: (contextTracks: Track[], context: PlaybackContext, shouldShuffle: boolean) => void
   onPlayAlbum: (albumKey: string, shouldShuffle: boolean) => void
   onQueue: (track: Track) => void
+  onPlayNext?: (track: Track) => void
   onToggleLike: (track: Track) => void
   onCreatePlaylist: (name: string, description?: string) => Promise<boolean>
   onRenamePlaylist: (playlistId: string, name: string, description?: string) => Promise<boolean>
@@ -224,6 +226,7 @@ export function LibraryView({
             playing={playingKey}
             onPlay={(track) => onPlayTrack(track, currentAlbumEntry.tracks, { type: 'album', id: currentAlbumEntry.key, label: currentAlbumEntry.album.title })}
             onQueue={onQueue}
+            onPlayNext={onPlayNext}
             likedKeys={likedKeySet}
             onToggleLike={onToggleLike}
             playlists={localPlaylists}
@@ -268,6 +271,7 @@ export function LibraryView({
               playing={playingKey}
               onPlay={(track) => onPlayTrack(track, currentArtistEntry.tracks, { type: 'artist', id: currentArtistEntry.key, label: currentArtistEntry.artist.name })}
               onQueue={onQueue}
+              onPlayNext={onPlayNext}
               likedKeys={likedKeySet}
               onToggleLike={onToggleLike}
               playlists={localPlaylists}
@@ -339,6 +343,9 @@ export function LibraryView({
                       <span className="track-album-name">{track.album?.title}</span>
                       <span className="track-duration">{formatTime(Math.floor(track.durationMs / 1000))}</span>
                     </button>
+                    {onPlayNext && (
+                      <button className="folder-action" type="button" aria-label={`Play ${track.title} next`} onClick={() => onPlayNext(track)}>Next</button>
+                    )}
                     <button className="folder-action" type="button" aria-label={`Add ${track.title} to queue`} onClick={() => onQueue(track)}>+ Queue</button>
                     {desktop && entry.ref && (
                       <div className="playlist-track-controls">
@@ -382,6 +389,7 @@ export function LibraryView({
               playing={playingKey}
               onPlay={(track) => onPlayTrack(track, sortedLikedTracks, { type: 'liked', label: 'Liked tracks' })}
               onQueue={onQueue}
+              onPlayNext={onPlayNext}
               likedKeys={likedKeySet}
               onToggleLike={onToggleLike}
               playlists={localPlaylists}
@@ -428,6 +436,7 @@ export function LibraryView({
           playing={playingKey}
           onPlay={(track) => onPlayTrack(track, sortedAllTracks, { type: 'library', label: 'Library' })}
           onQueue={onQueue}
+          onPlayNext={onPlayNext}
           likedKeys={likedKeySet}
           onToggleLike={onToggleLike}
           playlists={localPlaylists}

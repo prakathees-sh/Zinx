@@ -12,6 +12,7 @@ export function TrackTable({
   playing,
   onPlay,
   onQueue,
+  onPlayNext,
   likedKeys,
   onToggleLike,
   playlists,
@@ -22,6 +23,7 @@ export function TrackTable({
   playing?: string
   onPlay: (track: Track) => void
   onQueue?: (track: Track) => void
+  onPlayNext?: (track: Track) => void
   likedKeys?: Set<string>
   onToggleLike?: (track: Track) => void
   playlists?: LocalPlaylistRecord[]
@@ -70,6 +72,11 @@ export function TrackTable({
                 onClick={() => onToggleLike(track)}
               >
                 <Icon name="heart" size={15} />
+              </button>
+            )}
+            {onPlayNext && (
+              <button className="folder-action" type="button" aria-label={`Play ${track.title} next`} onClick={() => onPlayNext(track)}>
+                Next
               </button>
             )}
             {onQueue && (

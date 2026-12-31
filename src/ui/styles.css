@@ -206,3 +206,22 @@ button { -webkit-tap-highlight-color: transparent; }
 .up-next-main small { color: #8c8e94; font-size: 9px; }
 .up-next-controls { display: inline-flex; flex: 0 0 auto; gap: 3px; }
 .up-next-empty { margin: 0; color: #8c8e94; font-size: 10px; line-height: 1.5; }
+.up-next-header-actions { display: inline-flex; align-items: center; gap: 6px; }
+.now-playing-panel { overflow-y: auto; }
+.eq-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.06); display: flex; flex-direction: column; gap: 10px; }
+.eq-disclosure { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.eq-disclosure small { color: #8c8e94; font-size: 9px; font-weight: 500; }
+.eq-disclosure:focus-visible { outline: 2px solid #d2d4d7; outline-offset: 3px; border-radius: 4px; }
+.eq-body { display: flex; flex-direction: column; gap: 10px; }
+.eq-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.eq-preset-label { display: inline-flex; align-items: center; gap: 6px; color: #96979c; font-size: 9.5px; }
+.eq-preset-label select { padding: 4px 6px; border: 1px solid rgba(255,255,255,.12); border-radius: 6px; background: #222326; color: #e2e3e5; font-size: 10px; }
+.eq-preset-label select:focus-visible { outline: 2px solid #d2d4d7; outline-offset: 2px; }
+.eq-sliders { display: flex; flex-direction: column; gap: 7px; transition: opacity .15s; }
+.eq-sliders.is-bypassed { opacity: .52; }
+.eq-slider-row { display: grid; grid-template-columns: 44px minmax(0,1fr) 46px; align-items: center; gap: 8px; color: #b7b9bc; font-size: 9.5px; }
+.eq-slider-row input[type="range"] { width: 100%; accent-color: #d7d8da; cursor: pointer; }
+.eq-slider-row input[type="range"]:disabled { cursor: not-allowed; }
+.eq-slider-value { text-align: right; color: #8c8e94; font-variant-numeric: tabular-nums; font-size: 9px; }
+.eq-effect-row { margin-top: 2px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.04); }
+.folder-action.is-active { color: #191a1c; background: #d7d8da; border-color: #d7d8da; }

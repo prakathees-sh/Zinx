@@ -129,6 +129,55 @@ function reorderQueue(queue, fromIndex, toIndex) {
   }
 }
 
+function insertNextInQueue(queue, tracksToInsert) {
+  const candidates = deduplicateTracksByIdentity(tracksToInsert)
+  if (!candidates.length) return queue
+
+  if (!queue || !queue.items.length || queue.currentIndex < 0) {
+    return {
+      items: candidates,
+      currentIndex: 0,
+      context: queue?.context ?? { type: 'queue', label: 'Queue' },
+      generation: (queue?.generation ?? 0) + 1,
+    }
+  }
+
+  const currentTrack = queue.items[queue.currentIndex]
+  const currentKey = currentTrack ? getTrackIdentityKey(currentTrack) : null
+  const insertItems = candidates.filter((track) => getTrackIdentityKey(track) !== currentKey)
+  if (!insertItems.length) return queue
+
+  const insertKeySet = new Set(insertItems.map((track) => getTrackIdentityKey(track)))
+  const beforeAndCurrent = queue.items.slice(0, queue.currentIndex + 1)
+  const beforeKeySet = new Set(beforeAndCurrent.map((track) => getTrackIdentityKey(track)))
+  const filteredInsert = insertItems.filter((track) => !beforeKeySet.has(getTrackIdentityKey(track)))
+  if (!filteredInsert.length) return queue
+
+  const remainingUpcoming = queue.items
+    .slice(queue.currentIndex + 1)
+    .filter((track) => !insertKeySet.has(getTrackIdentityKey(track)))
+
+  const items = [...beforeAndCurrent, ...filteredInsert, ...remainingUpcoming]
+  return {
+    ...queue,
+    items,
+    generation: queue.generation + 1,
+  }
+}
+
+function clearUpcomingQueue(queue) {
+  if (!queue || queue.currentIndex < 0 || !queue.items.length) {
+    return clearQueue(queue)
+  }
+  const items = queue.items.slice(0, queue.currentIndex + 1)
+  if (items.length === queue.items.length) return queue
+  return {
+    ...queue,
+    items,
+    generation: queue.generation + 1,
+  }
+}
+
 function clearQueue(queue) {
   return {
     items: [],
@@ -156,10 +205,33 @@ function getNextTrack(queue, options = {}) {
     return { index: queue.currentIndex, track: queue.items[queue.currentIndex] }
   }
   if (shuffle && queue.items.length > 1) {
+    const playedSet = options.playedKeys instanceof Set
+      ? options.playedKeys
+      : Array.isArray(options.playedKeys)
+        ? new Set(options.playedKeys)
+        : null
+
+    let candidateIndices = []
+    for (let index = 0; index < queue.items.length; index += 1) {
+      if (index === queue.currentIndex) continue
+      if (playedSet && playedSet.has(getTrackIdentityKey(queue.items[index]))) continue
+      candidateIndices.push(index)
+    }
+
+    if (!candidateIndices.length) {
+      if (repeat === 1 || (repeat === 2 && options.ignoreRepeatOne)) {
+        for (let index = 0; index < queue.items.length; index += 1) {
+          if (index !== queue.currentIndex) candidateIndices.push(index)
+        }
+      } else {
+        return null
+      }
+    }
+
     const pick = typeof options.randomIndex === 'function'
-      ? Math.floor(Math.max(0, Math.min(queue.items.length - 2, options.randomIndex(queue.items.length - 1))))
-      : Math.floor(Math.random() * (queue.items.length - 1))
-    const nextIndex = pick >= queue.currentIndex ? pick + 1 : pick
+      ? Math.floor(Math.max(0, Math.min(candidateIndices.length - 1, options.randomIndex(candidateIndices.length))))
+      : Math.floor(Math.random() * candidateIndices.length)
+    const nextIndex = candidateIndices[pick]
     return { index: nextIndex, track: queue.items[nextIndex] }
   }
   if (queue.currentIndex + 1 < queue.items.length) {
@@ -255,11 +327,13 @@ function isCurrentPlaybackGeneration(queue, generation) {
 module.exports = {
   appendToQueue,
   clearQueue,
+  clearUpcomingQueue,
   createEmptyQueue,
   getCurrentTrack,
   getNextTrack,
   getPreviousTrack,
   getUpcomingTracks,
+  insertNextInQueue,
   isCurrentPlaybackGeneration,
   reconcileQueueWithLibrary,
   removeFromQueue,

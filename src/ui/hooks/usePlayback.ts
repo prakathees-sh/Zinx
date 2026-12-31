@@ -7,10 +7,12 @@ import { getTrackIdentityKey } from '../../library/rendererIdentity.cjs'
 import {
   appendToQueue,
   clearQueue,
+  clearUpcomingQueue,
   createEmptyQueue,
   getNextTrack,
   getPreviousTrack,
   getUpcomingTracks,
+  insertNextInQueue,
   isCurrentPlaybackGeneration,
   reconcileQueueWithLibrary,
   removeFromQueue,
@@ -19,8 +21,19 @@ import {
   selectQueueTrack,
   setQueue,
 } from '../../library/queue.cjs'
-import type { PlaybackContext, QueueState } from '../../library/queue.cjs'
+import type { PlaybackContext, QueueSelection, QueueState } from '../../library/queue.cjs'
+import { createAppError } from '../../diagnostics/errors.cjs'
 import { AudioEngine } from '../../player/AudioEngine'
+import {
+  applyPreset,
+  clampBalance,
+  clampPreampDb,
+  createDefaultEqualizerConfig,
+  resetEqualizer as resetEqualizerConfig,
+  sanitizeEqualizerConfig,
+  updateBandGain,
+} from '../../player/equalizer.cjs'
+import type { CrossfadeConfig, EqualizerConfig, EqualizerPresetId, PlaybackStatus } from '../../player/types'
 
 interface UsePlaybackOptions {
   desktop: ZinxDesktopBridge | undefined
@@ -29,16 +42,26 @@ interface UsePlaybackOptions {
   onQueueNotice: (message: string) => void
 }
 
+const DEFAULT_CROSSFADE: CrossfadeConfig = {
+  enabled: false,
+  durationSeconds: 0,
+}
+
 export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNotice }: UsePlaybackOptions) {
-  const [engine] = useState(() => desktop ? new AudioEngine() : null)
+  const [engine] = useState(() => desktop ? new AudioEngine({ crossfade: DEFAULT_CROSSFADE }) : null)
   const [selected, setSelected] = useState<Track | null>(desktop ? null : mockTracks[0])
+  const [status, setStatus] = useState<PlaybackStatus>('idle')
   const [playing, setPlaying] = useState(false)
+  const [transitioning, setTransitioning] = useState(false)
   const [progress, setProgress] = useState(0)
   const [duration, setDuration] = useState(desktop ? 0 : (mockTracks[0]?.durationMs ?? 0) / 1000)
-  const [volume, setVolume] = useState(68)
-  const [muted, setMuted] = useState(false)
+  const [volume, setVolumeState] = useState(68)
+  const [muted, setMutedState] = useState(false)
   const [shuffle, setShuffle] = useState(false)
   const [repeat, setRepeat] = useState<0 | 1 | 2>(0)
+  const [crossfade, setCrossfadeState] = useState<CrossfadeConfig>(DEFAULT_CROSSFADE)
+  const [equalizer, setEqualizerState] = useState<EqualizerConfig>(() => createDefaultEqualizerConfig())
+  const [audioEffectsSupported, setAudioEffectsSupported] = useState(() => Boolean(engine?.getSnapshot().audioEffectsSupported))
   const [playbackError, setPlaybackError] = useState('')
   const [prefsLoaded, setPrefsLoaded] = useState(!desktop)
   const [queue, setQueueState] = useState<QueueState>(() => createEmptyQueue())
@@ -49,8 +72,13 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   const trackRef = useRef(selected)
   const tracksRef = useRef<Track[]>(activeTracks)
   const progressRef = useRef(progress)
+  const volumeRef = useRef(volume)
+  const mutedRef = useRef(muted)
+  const equalizerRef = useRef<EqualizerConfig>(equalizer)
   const disposeTimer = useRef<number | null>(null)
   const onRecordPlayedRef = useRef(onRecordPlayed)
+  const preparedSelectionRef = useRef<QueueSelection | null>(null)
+  const shufflePlayedKeysRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     repeatRef.current = repeat
@@ -58,43 +86,144 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     trackRef.current = selected
     tracksRef.current = activeTracks
     progressRef.current = progress
+    volumeRef.current = volume
+    mutedRef.current = muted
+    equalizerRef.current = equalizer
     queueRef.current = queue
     onRecordPlayedRef.current = onRecordPlayed
-  }, [repeat, shuffle, selected, activeTracks, progress, queue, onRecordPlayed])
+  }, [repeat, shuffle, selected, activeTracks, progress, volume, muted, equalizer, queue, onRecordPlayed])
+
+  const setVolume = useCallback((next: number | ((previous: number) => number)) => {
+    setVolumeState((previous) => {
+      const candidate = typeof next === 'function' ? next(previous) : next
+      if (typeof candidate !== 'number' || !Number.isFinite(candidate)) return previous
+      return Math.max(0, Math.min(100, candidate))
+    })
+  }, [])
+
+  const setMuted = useCallback((next: boolean | ((previous: boolean) => boolean)) => {
+    setMutedState((previous) => Boolean(typeof next === 'function' ? next(previous) : next))
+  }, [])
+
+  const applyEqualizerUpdate = useCallback((updater: (current: EqualizerConfig) => EqualizerConfig) => {
+    setEqualizerState((current) => {
+      const next = sanitizeEqualizerConfig(updater(current))
+      equalizerRef.current = next
+      engine?.setEqualizer(next)
+      return next
+    })
+  }, [engine])
+
+  const setEqualizerEnabled = useCallback((enabled: boolean) => {
+    applyEqualizerUpdate((current) => ({ ...current, enabled: Boolean(enabled) }))
+  }, [applyEqualizerUpdate])
+
+  const setEqualizerPreset = useCallback((presetId: EqualizerPresetId) => {
+    applyEqualizerUpdate((current) => applyPreset(current, presetId))
+  }, [applyEqualizerUpdate])
+
+  const setEqualizerBand = useCallback((bandIndex: number, gainDb: number) => {
+    applyEqualizerUpdate((current) => updateBandGain(current, bandIndex, gainDb))
+  }, [applyEqualizerUpdate])
+
+  const setEqualizerPreamp = useCallback((preampDb: number) => {
+    applyEqualizerUpdate((current) => ({ ...current, preampDb: clampPreampDb(preampDb, current.preampDb) }))
+  }, [applyEqualizerUpdate])
+
+  const setEqualizerBalance = useCallback((balance: number) => {
+    applyEqualizerUpdate((current) => ({ ...current, balance: clampBalance(balance, current.balance) }))
+  }, [applyEqualizerUpdate])
+
+  const resetEqualizer = useCallback(() => {
+    applyEqualizerUpdate((current) => resetEqualizerConfig(current))
+  }, [applyEqualizerUpdate])
+
+  const setCrossfade = useCallback((next: Partial<CrossfadeConfig>) => {
+    setCrossfadeState((previous) => {
+      const enabled = typeof next.enabled === 'boolean' ? next.enabled : previous.enabled
+      const durationSeconds = typeof next.durationSeconds === 'number' && Number.isFinite(next.durationSeconds)
+        ? Math.max(0, Math.min(12, next.durationSeconds))
+        : previous.durationSeconds
+      const updated = { enabled, durationSeconds }
+      engine?.setCrossfade(updated)
+      return updated
+    })
+  }, [engine])
 
   const commitQueue = useCallback((nextQueue: QueueState) => {
     queueRef.current = nextQueue
     setQueueState(nextQueue)
   }, [])
 
+  const syncPreparedNext = useCallback(() => {
+    if (!engine) return
+    // Do not pre-load a different track during repeat-one mode.
+    if (repeatRef.current === 2) {
+      preparedSelectionRef.current = null
+      engine.clearPreparedNext()
+      return
+    }
+    const next = getNextTrack(queueRef.current, {
+      repeat: repeatRef.current,
+      shuffle: shuffleRef.current,
+      ignoreRepeatOne: true,
+      playedKeys: shufflePlayedKeysRef.current,
+    })
+    if (!next || !next.track.audioUrl?.trim() || getAudioSourceError(next.track.audioUrl)) {
+      preparedSelectionRef.current = null
+      engine.clearPreparedNext()
+      return
+    }
+    const nextKey = getTrackIdentityKey(next.track)
+    const currentKey = trackRef.current ? getTrackIdentityKey(trackRef.current) : null
+    if (nextKey === currentKey) {
+      preparedSelectionRef.current = null
+      engine.clearPreparedNext()
+      return
+    }
+    preparedSelectionRef.current = next
+    engine.prepareNext(next.track, nextKey)
+  }, [engine])
+
+  const savePreferencesSafe = useCallback((track: Track | null, position: number) => {
+    if (!desktop) return
+    const safePosition = Number.isFinite(position) ? Math.max(0, position) : 0
+    void desktop.savePreferences({
+      volume: volumeRef.current,
+      muted: mutedRef.current,
+      shuffle: shuffleRef.current,
+      repeat: repeatRef.current,
+      currentTrackId: getLocalPreferenceTrackId(track),
+      position: safePosition,
+      equalizer: sanitizeEqualizerConfig(equalizerRef.current),
+    })
+  }, [desktop])
+
   const startTrackPlayback = useCallback((playableTrack: Track, generation: number) => {
     if (engine) {
       const sourceError = getAudioSourceError(playableTrack.audioUrl)
       if (sourceError) {
         setPlaybackError(sourceError)
+        setStatus('failed')
         return
       }
       if (!engine.load(playableTrack)) {
-        setPlaybackError('This track could not be loaded.')
+        setPlaybackError(createAppError('playback.load-failed').message)
+        setStatus('failed')
         return
       }
+      preparedSelectionRef.current = null
       trackRef.current = playableTrack
       setSelected(playableTrack)
       setProgress(0)
+      progressRef.current = 0
       setDuration(playableTrack.durationMs / 1000)
-      if (desktop) {
-        void desktop.savePreferences({
-          volume,
-          muted,
-          shuffle,
-          repeat,
-          currentTrackId: getLocalPreferenceTrackId(playableTrack),
-          position: 0,
-        })
-      }
+      setPlaybackError('')
+      savePreferencesSafe(playableTrack, 0)
       void engine.play().then(() => {
         if (!isCurrentPlaybackGeneration(queueRef.current, generation)) return
-        if (engine.getSnapshot().error || !engine.getSnapshot().playing) return
+        const snap = engine.getSnapshot()
+        if (snap.error || !snap.playing) return
         onRecordPlayedRef.current(playableTrack)
       })
       return
@@ -103,10 +232,12 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     trackRef.current = playableTrack
     setSelected(playableTrack)
     setProgress(0)
+    progressRef.current = 0
     setDuration(playableTrack.durationMs / 1000)
+    setStatus('playing')
     setPlaying(true)
     onRecordPlayedRef.current(playableTrack)
-  }, [desktop, engine, muted, repeat, shuffle, volume])
+  }, [engine, savePreferencesSafe])
 
   const stepQueueTo = useCallback((index: number, track: Track) => {
     const nextQueue = selectQueueIndex(queueRef.current, index)
@@ -117,12 +248,21 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   useEffect(() => {
     if (engine) {
       const unsubscribe = engine.subscribe((state) => {
+        setStatus(state.status)
         setProgress(state.currentTime)
         progressRef.current = state.currentTime
-        setDuration(state.duration)
+        if (state.duration > 0 || state.status === 'idle') {
+          setDuration(state.duration)
+        }
         setPlaying(state.playing)
-        if (state.error) setPlaybackError(state.error)
-        else if (state.playing) setPlaybackError('')
+        setTransitioning(state.transitioning)
+        setAudioEffectsSupported(state.audioEffectsSupported)
+        if (state.error) {
+          const safeError = state.errorCode ? createAppError(state.errorCode) : null
+          setPlaybackError(safeError ? safeError.message : state.error)
+        } else if (state.playing) {
+          setPlaybackError('')
+        }
       })
       return unsubscribe
     }
@@ -130,6 +270,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     const timer = window.setInterval(() => setProgress((value) => {
       if (value + 1 >= selected.durationMs / 1000) {
         setPlaying(false)
+        setStatus('ended')
         return selected.durationMs / 1000
       }
       return value + 1
@@ -139,32 +280,80 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
 
   useEffect(() => {
     if (!engine) return
-    if (disposeTimer.current !== null) window.clearTimeout(disposeTimer.current)
+    if (disposeTimer.current !== null) {
+      window.clearTimeout(disposeTimer.current)
+      disposeTimer.current = null
+    }
     return () => {
       disposeTimer.current = window.setTimeout(() => engine.dispose(), 0)
     }
   }, [engine])
 
+  // Keep the standby deck synchronized with the upcoming track.
+  useEffect(() => {
+    if (!engine || !selected) return
+    syncPreparedNext()
+  }, [engine, selected, queue, repeat, shuffle, syncPreparedNext])
+
   useEffect(() => {
     if (!engine || !desktop) return
+    engine.setTransitionHandler((transitionedTrack, transitionedKey) => {
+      const currentQueue = queueRef.current
+      const prepared = preparedSelectionRef.current
+      let targetIndex = -1
+
+      if (prepared && getTrackIdentityKey(prepared.track) === transitionedKey && currentQueue.items[prepared.index] && getTrackIdentityKey(currentQueue.items[prepared.index]) === transitionedKey) {
+        targetIndex = prepared.index
+      } else {
+        targetIndex = currentQueue.items.findIndex((item) => getTrackIdentityKey(item) === transitionedKey)
+      }
+
+      preparedSelectionRef.current = null
+      shufflePlayedKeysRef.current.add(transitionedKey)
+      if (targetIndex >= 0) {
+        commitQueue(selectQueueIndex(currentQueue, targetIndex))
+      }
+
+      trackRef.current = transitionedTrack
+      setSelected(transitionedTrack)
+      setProgress(0)
+      progressRef.current = 0
+      setDuration(transitionedTrack.durationMs / 1000)
+      setPlaybackError('')
+      savePreferencesSafe(transitionedTrack, 0)
+      onRecordPlayedRef.current(transitionedTrack)
+    })
+
     engine.setEndedHandler(() => {
       if (repeatRef.current === 2) {
         engine.seek(0)
         void engine.play()
         return
       }
-      const next = getNextTrack(queueRef.current, {
+      const next = preparedSelectionRef.current ?? getNextTrack(queueRef.current, {
         repeat: repeatRef.current,
         shuffle: shuffleRef.current,
         ignoreRepeatOne: true,
+        playedKeys: shufflePlayedKeysRef.current,
       })
+      preparedSelectionRef.current = null
       if (next) {
+        if (shuffleRef.current && shufflePlayedKeysRef.current.size >= Math.max(0, queueRef.current.items.length - 1)) {
+          shufflePlayedKeysRef.current.clear()
+        }
+        shufflePlayedKeysRef.current.add(getTrackIdentityKey(next.track))
         stepQueueTo(next.index, next.track)
         return
       }
       setPlaying(false)
+      setStatus('ended')
     })
-  }, [desktop, engine, stepQueueTo])
+
+    return () => {
+      engine.setTransitionHandler(null)
+      engine.setEndedHandler(null)
+    }
+  }, [commitQueue, desktop, engine, savePreferencesSafe, stepQueueTo])
 
   useEffect(() => {
     if (engine) {
@@ -181,25 +370,19 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       shuffle,
       repeat,
       currentTrackId: getLocalPreferenceTrackId(selected),
-      position: progressRef.current,
+      position: Number.isFinite(progressRef.current) ? Math.max(0, progressRef.current) : 0,
+      equalizer,
     }
     void desktop.savePreferences(preferences)
-  }, [desktop, prefsLoaded, volume, muted, shuffle, repeat, selected])
+  }, [desktop, prefsLoaded, volume, muted, shuffle, repeat, selected, equalizer])
 
   useEffect(() => {
     if (!desktop || !prefsLoaded || !playing) return
     const timer = window.setInterval(() => {
-      void desktop.savePreferences({
-        volume,
-        muted,
-        shuffle,
-        repeat,
-        currentTrackId: getLocalPreferenceTrackId(selected),
-        position: progressRef.current,
-      })
+      savePreferencesSafe(selected, progressRef.current)
     }, 15000)
     return () => window.clearInterval(timer)
-  }, [desktop, prefsLoaded, playing, volume, muted, shuffle, repeat, selected])
+  }, [desktop, prefsLoaded, playing, selected, savePreferencesSafe])
 
   const reconcileWithLibrarySnapshot = useCallback((snapshot: LibrarySnapshot) => {
     commitQueue(reconcileQueueWithLibrary(queueRef.current, snapshot.tracks))
@@ -207,6 +390,12 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     setMuted(snapshot.preferences.muted)
     setShuffle(snapshot.preferences.shuffle)
     setRepeat(snapshot.preferences.repeat)
+    if (snapshot.preferences.equalizer !== undefined) {
+      const nextEqualizer = sanitizeEqualizerConfig(snapshot.preferences.equalizer)
+      equalizerRef.current = nextEqualizer
+      setEqualizerState(nextEqualizer)
+      engine?.setEqualizer(nextEqualizer)
+    }
     const activeSnapshot = engine?.getSnapshot()
     const playback = applyPlaybackSnapshot(snapshot.tracks, snapshot.preferences, {
       trackId: trackRef.current?.id ?? null,
@@ -223,7 +412,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     setDuration(playback.action === 'preserve' && activeSnapshot?.duration ? activeSnapshot.duration : restored ? restored.durationMs / 1000 : 0)
     void desktop?.savePreferences({ ...playback.preferences, position: nextPosition })
     setPrefsLoaded(true)
-  }, [commitQueue, desktop, engine])
+  }, [commitQueue, desktop, engine, setMuted, setVolume])
 
   const playTrack = useCallback((track: Track, contextTracks?: Track[], context?: PlaybackContext) => {
     const trackKey = getTrackIdentityKey(track)
@@ -231,12 +420,15 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     if (!playableTrack) return
     let nextQueue: QueueState
     if (contextTracks && contextTracks.length > 0 && context) {
+      shufflePlayedKeysRef.current.clear()
       nextQueue = setQueue(contextTracks, { startTrackKey: trackKey, context }, queueRef.current.generation)
     } else if (queueRef.current.items.some((item) => getTrackIdentityKey(item) === trackKey)) {
       nextQueue = selectQueueTrack(queueRef.current, trackKey)
     } else {
+      shufflePlayedKeysRef.current.clear()
       nextQueue = setQueue(tracksRef.current, { startTrackKey: trackKey, context: { type: 'library', label: 'Library' } }, queueRef.current.generation)
     }
+    shufflePlayedKeysRef.current.add(trackKey)
     commitQueue(nextQueue)
     startTrackPlayback(playableTrack, nextQueue.generation)
   }, [commitQueue, startTrackPlayback])
@@ -246,6 +438,8 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     const ordered = shouldShuffle ? [...contextTracks].sort(() => Math.random() - 0.5) : contextTracks
     const first = ordered[0]
     if (shouldShuffle) setShuffle(true)
+    shufflePlayedKeysRef.current.clear()
+    shufflePlayedKeysRef.current.add(getTrackIdentityKey(first))
     const nextQueue = setQueue(ordered, { startIndex: 0, context }, queueRef.current.generation)
     commitQueue(nextQueue)
     startTrackPlayback(first, nextQueue.generation)
@@ -256,69 +450,74 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       const pool = tracksRef.current
       if (!pool.length) return
       const nextQueue = setQueue(pool, { startIndex: direction >= 0 ? 0 : pool.length - 1, context: { type: 'library', label: 'Library' } }, queueRef.current.generation)
+      shufflePlayedKeysRef.current.clear()
+      shufflePlayedKeysRef.current.add(getTrackIdentityKey(nextQueue.items[nextQueue.currentIndex]))
       commitQueue(nextQueue)
       startTrackPlayback(nextQueue.items[nextQueue.currentIndex], nextQueue.generation)
       return
     }
     const target = direction >= 0
-      ? getNextTrack(queueRef.current, { repeat: repeatRef.current, shuffle: shuffleRef.current, ignoreRepeatOne: true })
+      ? getNextTrack(queueRef.current, {
+        repeat: repeatRef.current,
+        shuffle: shuffleRef.current,
+        ignoreRepeatOne: true,
+        playedKeys: shufflePlayedKeysRef.current,
+      })
       : getPreviousTrack(queueRef.current, { repeat: repeatRef.current, ignoreRepeatOne: true })
-    if (target) stepQueueTo(target.index, target.track)
+    if (target) {
+      if (direction >= 0 && shuffleRef.current && shufflePlayedKeysRef.current.size >= Math.max(0, queueRef.current.items.length - 1)) {
+        shufflePlayedKeysRef.current.clear()
+      }
+      shufflePlayedKeysRef.current.add(getTrackIdentityKey(target.track))
+      stepQueueTo(target.index, target.track)
+    }
   }, [commitQueue, startTrackPlayback, stepQueueTo])
 
   const togglePlayback = useCallback(() => {
     if (!selected) return
     if (!engine) {
-      setPlaying((value) => !value)
+      setPlaying((value) => {
+        const next = !value
+        setStatus(next ? 'playing' : 'paused')
+        return next
+      })
       return
     }
     if (playing) {
       engine.pause()
       const position = engine.getSnapshot().currentTime
       progressRef.current = position
-      if (desktop) {
-        void desktop.savePreferences({
-          volume,
-          muted,
-          shuffle,
-          repeat,
-          currentTrackId: getLocalPreferenceTrackId(selected),
-          position,
-        })
-      }
+      savePreferencesSafe(selected, position)
     } else {
       const selectedKey = getTrackIdentityKey(selected)
       const playableTrack = tracksRef.current.find(
         (track) => getTrackIdentityKey(track) === selectedKey && track.sourceId === LOCAL_LIBRARY_SOURCE_ID && track.audioUrl?.startsWith('zinx-audio://'),
       )
       if (!playableTrack) {
-        setPlaybackError('This track is no longer available in your local library.')
+        setPlaybackError(createAppError('playback.unavailable').message)
+        setStatus('failed')
         return
       }
       const sourceError = getAudioSourceError(playableTrack.audioUrl)
       if (sourceError) {
         setPlaybackError(sourceError)
+        setStatus('failed')
         return
       }
       void engine.play()
     }
-  }, [desktop, engine, muted, playing, repeat, selected, shuffle, volume])
+  }, [engine, playing, savePreferencesSafe, selected])
 
   const seekPlayback = useCallback((position: number) => {
-    setProgress(position)
-    progressRef.current = position
-    engine?.seek(position)
-    if (desktop && selected) {
-      void desktop.savePreferences({
-        volume,
-        muted,
-        shuffle,
-        repeat,
-        currentTrackId: getLocalPreferenceTrackId(selected),
-        position,
-      })
+    if (typeof position !== 'number' || !Number.isFinite(position)) return
+    const clamped = Math.max(0, position)
+    setProgress(clamped)
+    progressRef.current = clamped
+    engine?.seek(clamped)
+    if (selected) {
+      savePreferencesSafe(selected, clamped)
     }
-  }, [desktop, engine, muted, repeat, selected, shuffle, volume])
+  }, [engine, savePreferencesSafe, selected])
 
   const addToQueue = useCallback((track: Track) => {
     const previousQueue = queueRef.current
@@ -329,35 +528,84 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     }
   }, [commitQueue, onQueueNotice])
 
+  const playNextInQueue = useCallback((track: Track) => {
+    const previousQueue = queueRef.current
+    const nextQueue = insertNextInQueue(previousQueue, [track])
+    commitQueue(nextQueue)
+    if (nextQueue !== previousQueue) {
+      preparedSelectionRef.current = null
+      engine?.clearPreparedNext()
+      onQueueNotice(`Queued “${track.title}” to play next.`)
+    }
+  }, [commitQueue, engine, onQueueNotice])
+
   const removeQueueItem = useCallback((trackKey: string) => {
+    const prepared = preparedSelectionRef.current
+    if (prepared && getTrackIdentityKey(prepared.track) === trackKey) {
+      preparedSelectionRef.current = null
+      engine?.clearPreparedNext()
+    }
     commitQueue(removeFromQueue(queueRef.current, trackKey))
-  }, [commitQueue])
+  }, [commitQueue, engine])
 
   const reorderQueueItem = useCallback((fromIndex: number, toIndex: number) => {
     commitQueue(reorderQueue(queueRef.current, fromIndex, toIndex))
   }, [commitQueue])
 
+  const clearUpcoming = useCallback(() => {
+    preparedSelectionRef.current = null
+    engine?.clearPreparedNext()
+    commitQueue(clearUpcomingQueue(queueRef.current))
+  }, [commitQueue, engine])
+
   const clearAllQueue = useCallback(() => {
+    preparedSelectionRef.current = null
+    shufflePlayedKeysRef.current.clear()
+    engine?.clearPreparedNext()
     commitQueue(clearQueue(queueRef.current))
-  }, [commitQueue])
+  }, [commitQueue, engine])
+
+  const toggleShuffle = useCallback(() => {
+    setShuffle((previous) => {
+      const next = !previous
+      shufflePlayedKeysRef.current.clear()
+      if (next && trackRef.current) {
+        shufflePlayedKeysRef.current.add(getTrackIdentityKey(trackRef.current))
+      }
+      return next
+    })
+  }, [])
 
   const upcomingTracks = useMemo(() => getUpcomingTracks(queue), [queue])
 
   return {
     selected,
+    status,
     playing,
+    transitioning,
     progress,
     duration,
     volume,
     muted,
     shuffle,
     repeat,
+    crossfade,
+    equalizer,
+    audioEffectsSupported,
     playbackError,
     setPlaybackError,
     setVolume,
     setMuted,
     setShuffle,
+    toggleShuffle,
     setRepeat,
+    setCrossfade,
+    setEqualizerEnabled,
+    setEqualizerPreset,
+    setEqualizerBand,
+    setEqualizerPreamp,
+    setEqualizerBalance,
+    resetEqualizer,
     queue,
     upcomingTracks,
     reconcileWithLibrarySnapshot,
@@ -368,8 +616,10 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     togglePlayback,
     seekPlayback,
     addToQueue,
+    playNextInQueue,
     removeQueueItem,
     reorderQueueItem,
+    clearUpcoming,
     clearAllQueue,
   }
 }

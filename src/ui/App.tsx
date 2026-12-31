@@ -335,6 +335,7 @@ export default function App() {
               onAddFolder={library.addMusicFolder}
               onPlayTrack={playback.playTrack}
               onQueue={playback.addToQueue}
+              onPlayNext={playback.playNextInQueue}
               onToggleLike={collection.toggleLike}
               onAddToPlaylist={desktop ? collection.addTrackToPlaylist : undefined}
             />
@@ -381,6 +382,7 @@ export default function App() {
               onPlayContextTracks={playback.playContextTracks}
               onPlayAlbum={playAlbum}
               onQueue={playback.addToQueue}
+              onPlayNext={playback.playNextInQueue}
               onToggleLike={collection.toggleLike}
               onCreatePlaylist={collection.createPlaylist}
               onRenamePlaylist={collection.renamePlaylist}
@@ -400,12 +402,21 @@ export default function App() {
           isSelectedLiked={isSelectedLiked}
           queue={playback.queue}
           upcomingTracks={playback.upcomingTracks}
+          equalizer={playback.equalizer}
+          audioEffectsSupported={playback.audioEffectsSupported}
           onClose={() => setPanelOpen(false)}
           onToggleLike={collection.toggleLike}
           onStepQueueTo={playback.stepQueueTo}
           onReorderQueue={playback.reorderQueueItem}
           onRemoveFromQueue={playback.removeQueueItem}
+          onClearUpcoming={playback.clearUpcoming}
           onClearQueue={playback.clearAllQueue}
+          onEqualizerEnabledChange={playback.setEqualizerEnabled}
+          onEqualizerPresetChange={playback.setEqualizerPreset}
+          onEqualizerBandChange={playback.setEqualizerBand}
+          onEqualizerPreampChange={playback.setEqualizerPreamp}
+          onEqualizerBalanceChange={playback.setEqualizerBalance}
+          onResetEqualizer={playback.resetEqualizer}
         />
       )}
 
@@ -422,7 +433,7 @@ export default function App() {
         repeat={playback.repeat}
         panelOpen={panelOpen}
         onToggleLike={collection.toggleLike}
-        onToggleShuffle={() => playback.setShuffle((value) => !value)}
+        onToggleShuffle={playback.toggleShuffle}
         onStepTrack={playback.stepTrack}
         onTogglePlayback={playback.togglePlayback}
         onCycleRepeat={() => playback.setRepeat((value) => ((value + 1) % 3) as 0 | 1 | 2)}

@@ -136,13 +136,15 @@ function validateReorderPlaylistArgs(args) {
   return value
 }
 
+const { validateEqualizerConfig } = require('../src/player/equalizer.cjs')
+
 function validatePreferences(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid request')
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) throw new Error('Invalid request')
 
   const keys = Object.keys(value)
-  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position'])
+  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer'])
   if (!keys.length || keys.some((key) => !allowed.has(key))) throw new Error('Invalid request')
 
   if ('volume' in value && (typeof value.volume !== 'number' || !Number.isFinite(value.volume) || value.volume < 0 || value.volume > 100)) throw new Error('Invalid request')
@@ -151,6 +153,7 @@ function validatePreferences(value) {
   if ('repeat' in value && ![0, 1, 2].includes(value.repeat)) throw new Error('Invalid request')
   if ('currentTrackId' in value && value.currentTrackId !== null && (typeof value.currentTrackId !== 'string' || !/^[a-f\d]{40}$/i.test(value.currentTrackId))) throw new Error('Invalid request')
   if ('position' in value && (typeof value.position !== 'number' || !Number.isFinite(value.position) || value.position < 0)) throw new Error('Invalid request')
+  if ('equalizer' in value && !validateEqualizerConfig(value.equalizer)) throw new Error('Invalid request')
 
   return value
 }

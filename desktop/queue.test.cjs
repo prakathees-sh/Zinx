@@ -4,11 +4,13 @@ const { getTrackIdentityKey } = require('../src/library/rendererIdentity.cjs')
 const {
   appendToQueue,
   clearQueue,
+  clearUpcomingQueue,
   createEmptyQueue,
   getCurrentTrack,
   getNextTrack,
   getPreviousTrack,
   getUpcomingTracks,
+  insertNextInQueue,
   isCurrentPlaybackGeneration,
   reconcileQueueWithLibrary,
   removeFromQueue,
@@ -128,4 +130,60 @@ test('reconcileQueueWithLibrary removes deleted tracks, refreshes metadata, and 
   assert.deepEqual(afterEmpty.items, [])
   assert.equal(afterEmpty.currentIndex, -1)
   assert.equal(getCurrentTrack(afterEmpty), null)
+})
+
+test('M6.4: insertNextInQueue and clearUpcomingQueue preserve active track, context, identity, and bump generation', () => {
+  // Empty queue gets manual queue context
+  let queue = insertNextInQueue(createEmptyQueue(), [localA])
+  assert.equal(queue.items.length, 1)
+  assert.equal(queue.currentIndex, 0)
+  assert.deepEqual(queue.context, { type: 'queue', label: 'Queue' })
+
+  queue = appendToQueue(queue, [localB, localC])
+  const genBefore = queue.generation
+
+  // Insert mockA (same raw id as localA, different source) to play next
+  queue = insertNextInQueue(queue, [mockA])
+  assert.deepEqual(queue.items.map((t) => t.title), ['Local A', 'Mock A', 'Local B', 'Local C'])
+  assert.equal(queue.currentIndex, 0)
+  assert.ok(queue.generation > genBefore)
+
+  // Moving an already-upcoming track to play next deduplicates instead of duplicating
+  const genBeforeMove = queue.generation
+  queue = insertNextInQueue(queue, [localC])
+  assert.deepEqual(queue.items.map((t) => t.title), ['Local A', 'Local C', 'Mock A', 'Local B'])
+  assert.ok(queue.generation > genBeforeMove)
+
+  // Clear upcoming keeps current track and context
+  const genBeforeClear = queue.generation
+  queue = clearUpcomingQueue(queue)
+  assert.deepEqual(queue.items.map((t) => t.title), ['Local A'])
+  assert.equal(queue.currentIndex, 0)
+  assert.deepEqual(queue.context, { type: 'queue', label: 'Queue' })
+  assert.ok(queue.generation > genBeforeClear)
+})
+
+test('M6.4: shuffle cycle avoids repeating tracks until exhausted and respects repeat modes', () => {
+  const queue = setQueue([localA, localB, localC], {
+    startIndex: 0,
+    context: { type: 'playlist', id: 'pl-shuffle', label: 'Mix' },
+  })
+  const played = new Set([getTrackIdentityKey(localA)])
+
+  // First pick from unplayed [localB, localC]
+  const first = getNextTrack(queue, { shuffle: true, playedKeys: played, randomIndex: () => 0 })
+  assert.equal(first.track, localB)
+  played.add(getTrackIdentityKey(first.track))
+
+  // Second pick must choose remaining unplayed localC even with randomIndex() === 0
+  const second = getNextTrack(selectQueueIndex(queue, first.index), { shuffle: true, playedKeys: played, randomIndex: () => 0 })
+  assert.equal(second.track, localC)
+  played.add(getTrackIdentityKey(second.track))
+
+  // All played with repeat=0 -> stops cleanly
+  assert.equal(getNextTrack(selectQueueIndex(queue, second.index), { repeat: 0, shuffle: true, playedKeys: played }), null)
+
+  // All played with repeat=1 -> wraps into a fresh cycle excluding current
+  const wrapped = getNextTrack(selectQueueIndex(queue, second.index), { repeat: 1, shuffle: true, playedKeys: played, randomIndex: () => 0 })
+  assert.notEqual(wrapped.track, localC)
 })
