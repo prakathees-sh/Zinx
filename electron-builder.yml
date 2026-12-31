@@ -1,0 +1,68 @@
+appId: com.zinx.player
+productName: ZINX
+copyright: Copyright © 2026 ZINX Contributors
+
+directories:
+  output: release
+  buildResources: build
+
+asar: true
+
+files:
+  - dist/**
+  - desktop/**
+  - "!**/*.test.cjs"
+  - src/core/**
+  - src/diagnostics/**
+  - src/library/**
+  - src/music-sources/**
+  - src/platform/capabilities.cjs
+  - src/player/equalizer.cjs
+  - src/player/visualizer.cjs
+  - package.json
+  - "!**/*.map"
+  - "!.env*"
+  - "!docs/**"
+  - "!scripts/**"
+  - "!cli/**"
+
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  icon: build/icon.png
+  category: Audio;Music;Player;
+  maintainer: ZINX Contributors
+  desktop:
+    entry:
+      Name: ZINX
+      Comment: Personal local-first music player
+      Categories: Audio;Music;Player;
+      StartupWMClass: zinx
+      Terminal: "false"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ZINX
+
+portable:
+  artifactName: ZINX-${version}-portable-${arch}.${ext}

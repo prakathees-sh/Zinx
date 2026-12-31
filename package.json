@@ -2,7 +2,8 @@
   "name": "zinx",
   "private": true,
   "version": "0.1.0",
-  "description": "ZINX personal music player foundation",
+  "description": "ZINX personal local-first music player",
+  "author": "ZINX Contributors",
   "main": "desktop/main.cjs",
   "bin": {
     "zinx": "./cli/index.cjs"
@@ -14,6 +15,9 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop": "electron .",
+    "package:dir": "npm run build && electron-builder --dir",
+    "package:linux": "npm run build && electron-builder --linux --x64",
+    "package:windows": "npm run build && electron-builder --win --x64",
     "typecheck": "tsc -b --pretty",
     "lint": "eslint ."
   },

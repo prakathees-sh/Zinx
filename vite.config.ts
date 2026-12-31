@@ -32,6 +32,7 @@ function srcCjsDevPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [
     srcCjsDevPlugin(),
     react(),
