@@ -13,7 +13,9 @@ import {
   MIN_BAND_DB,
   MIN_PREAMP_DB,
 } from '../../player/equalizer.cjs'
-import type { EqualizerConfig, EqualizerPresetId } from '../../player/types'
+import type { EqualizerConfig, EqualizerPresetId, VisualizerConfig, VisualizerMode } from '../../player/types'
+import { MAX_INTENSITY, MIN_INTENSITY, VISUALIZER_MODES } from '../../player/visualizer.cjs'
+import { AudioVisualizer } from './AudioVisualizer'
 import { Icon } from './Icon'
 import { Cover, EmptyState } from './Primitives'
 
@@ -49,10 +51,15 @@ export function NowPlayingPanel({
   selected,
   selectedAlbum,
   isSelectedLiked,
+  playing,
   queue,
   upcomingTracks,
   equalizer,
+  visualizer,
   audioEffectsSupported,
+  analysisSupported,
+  getFrequencyData,
+  getWaveformData,
   onClose,
   onToggleLike,
   onStepQueueTo,
@@ -66,14 +73,22 @@ export function NowPlayingPanel({
   onEqualizerPreampChange,
   onEqualizerBalanceChange,
   onResetEqualizer,
+  onVisualizerEnabledChange,
+  onVisualizerModeChange,
+  onVisualizerIntensityChange,
 }: {
   selected: Track | null
   selectedAlbum: MockAlbum
   isSelectedLiked: boolean
+  playing: boolean
   queue: QueueState
   upcomingTracks: Track[]
   equalizer: EqualizerConfig
+  visualizer: VisualizerConfig
   audioEffectsSupported: boolean
+  analysisSupported: boolean
+  getFrequencyData: (target?: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer> | null
+  getWaveformData: (target?: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer> | null
   onClose: () => void
   onToggleLike: (track: Track) => void
   onStepQueueTo: (index: number, track: Track) => void
@@ -87,9 +102,14 @@ export function NowPlayingPanel({
   onEqualizerPreampChange: (preampDb: number) => void
   onEqualizerBalanceChange: (balance: number) => void
   onResetEqualizer: () => void
+  onVisualizerEnabledChange: (enabled: boolean) => void
+  onVisualizerModeChange: (mode: VisualizerMode) => void
+  onVisualizerIntensityChange: (intensity: number) => void
 }) {
   const [eqOpen, setEqOpen] = useState(false)
+  const [vizOpen, setVizOpen] = useState(false)
   const controlsDisabled = !audioEffectsSupported || !equalizer.enabled
+  const vizDisabled = !analysisSupported || !visualizer.enabled
   return (
     <aside className="now-playing-panel" aria-label="Now playing and up next queue">
       <div className="panel-heading">
@@ -278,6 +298,81 @@ export function NowPlayingPanel({
                 <span className="eq-slider-value">{formatBalance(equalizer.balance)}</span>
               </label>
             </div>
+          </div>
+        )}
+      </section>
+
+      <section className="eq-section visualizer-section" aria-label="Audio visualizer">
+        <div className="panel-heading">
+          <button
+            className="eq-disclosure"
+            type="button"
+            aria-expanded={vizOpen}
+            onClick={() => setVizOpen((open) => !open)}
+          >
+            <span className="eyebrow">Visualizer</span>
+            <small>{visualizer.enabled && analysisSupported ? (VISUALIZER_MODES.find((m) => m.id === visualizer.mode)?.label ?? 'On') : 'Off'}</small>
+          </button>
+          <div className="up-next-header-actions">
+            <button
+              className={`folder-action ${visualizer.enabled ? 'is-active' : ''}`}
+              type="button"
+              disabled={!analysisSupported}
+              aria-pressed={visualizer.enabled}
+              aria-label={visualizer.enabled ? 'Disable visualizer' : 'Enable visualizer'}
+              onClick={() => {
+                const next = !visualizer.enabled
+                onVisualizerEnabledChange(next)
+                if (next) setVizOpen(true)
+              }}
+            >
+              {visualizer.enabled ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+        {(vizOpen || visualizer.enabled) && (
+          <div className="eq-body">
+            {!analysisSupported && (
+              <p className="up-next-empty">Audio visualization is unavailable in this runtime.</p>
+            )}
+            <AudioVisualizer
+              config={visualizer}
+              playing={playing}
+              supported={analysisSupported}
+              getFrequencyData={getFrequencyData}
+              getWaveformData={getWaveformData}
+            />
+            {vizOpen && (
+              <div className={`visualizer-controls ${vizDisabled ? 'is-bypassed' : ''}`}>
+                <label className="eq-preset-label">
+                  <span>Mode</span>
+                  <select
+                    aria-label="Visualizer mode"
+                    value={visualizer.mode}
+                    disabled={vizDisabled}
+                    onChange={(event) => onVisualizerModeChange(event.target.value as VisualizerMode)}
+                  >
+                    {VISUALIZER_MODES.map((mode) => (
+                      <option key={mode.id} value={mode.id}>{mode.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="eq-slider-row">
+                  <span className="eq-slider-label">Scale</span>
+                  <input
+                    type="range"
+                    aria-label="Visualizer intensity"
+                    min={MIN_INTENSITY}
+                    max={MAX_INTENSITY}
+                    step="0.05"
+                    value={visualizer.intensity}
+                    disabled={vizDisabled}
+                    onChange={(event) => onVisualizerIntensityChange(Number(event.target.value))}
+                  />
+                  <span className="eq-slider-value">{Math.round(visualizer.intensity * 100)}%</span>
+                </label>
+              </div>
+            )}
           </div>
         )}
       </section>

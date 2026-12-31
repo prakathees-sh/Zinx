@@ -4,9 +4,13 @@
   "version": "0.1.0",
   "description": "ZINX personal music player foundation",
   "main": "desktop/main.cjs",
+  "bin": {
+    "zinx": "./cli/index.cjs"
+  },
   "scripts": {
     "dev": "vite",
     "dev:desktop": "node scripts/dev.mjs",
+    "cli": "node cli/index.cjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "desktop": "electron .",

@@ -1,7 +1,8 @@
 import type { Track } from '../library/types'
 import type { EqualizerConfig, EqualizerPresetId } from './equalizer.cjs'
+import type { VisualizerConfig, VisualizerMode } from './visualizer.cjs'
 
-export type { EqualizerConfig, EqualizerPresetId }
+export type { EqualizerConfig, EqualizerPresetId, VisualizerConfig, VisualizerMode }
 
 export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'failed'
 
@@ -22,6 +23,7 @@ export interface AudioSnapshot {
   preparedTrackKey: string | null
   equalizerEnabled: boolean
   audioEffectsSupported: boolean
+  analysisSupported: boolean
 }
 
 export interface AudioDiagnosticEvent {

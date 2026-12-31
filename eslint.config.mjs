@@ -6,13 +6,13 @@ export default tseslint.config(
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['desktop/**/*.cjs'],
+    files: ['desktop/**/*.cjs', 'cli/**/*.cjs'],
     rules: {
       '@typescript-eslint/no-require-imports': 'off',
     },
   },
   {
-    files: ['desktop/**/*.cjs', 'scripts/**/*.mjs'],
+    files: ['desktop/**/*.cjs', 'cli/**/*.cjs', 'scripts/**/*.mjs'],
     languageOptions: {
       globals: {
         __dirname: 'readonly',

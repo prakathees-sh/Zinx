@@ -33,13 +33,19 @@ import {
   sanitizeEqualizerConfig,
   updateBandGain,
 } from '../../player/equalizer.cjs'
-import type { CrossfadeConfig, EqualizerConfig, EqualizerPresetId, PlaybackStatus } from '../../player/types'
+import {
+  clampIntensity,
+  createDefaultVisualizerConfig,
+  sanitizeVisualizerConfig,
+} from '../../player/visualizer.cjs'
+import type { AudioDiagnosticEvent, CrossfadeConfig, EqualizerConfig, EqualizerPresetId, PlaybackStatus, VisualizerConfig, VisualizerMode } from '../../player/types'
 
 interface UsePlaybackOptions {
   desktop: ZinxDesktopBridge | undefined
   activeTracks: Track[]
   onRecordPlayed: (track: Track) => void
   onQueueNotice: (message: string) => void
+  onDiagnostic?: (event: AudioDiagnosticEvent) => void
 }
 
 const DEFAULT_CROSSFADE: CrossfadeConfig = {
@@ -47,8 +53,15 @@ const DEFAULT_CROSSFADE: CrossfadeConfig = {
   durationSeconds: 0,
 }
 
-export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNotice }: UsePlaybackOptions) {
-  const [engine] = useState(() => desktop ? new AudioEngine({ crossfade: DEFAULT_CROSSFADE }) : null)
+export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNotice, onDiagnostic }: UsePlaybackOptions) {
+  const onDiagnosticRef = useRef(onDiagnostic)
+  onDiagnosticRef.current = onDiagnostic
+  const [engine] = useState(() => desktop
+    ? new AudioEngine({
+      crossfade: DEFAULT_CROSSFADE,
+      onDiagnostic: (event) => onDiagnosticRef.current?.(event),
+    })
+    : null)
   const [selected, setSelected] = useState<Track | null>(desktop ? null : mockTracks[0])
   const [status, setStatus] = useState<PlaybackStatus>('idle')
   const [playing, setPlaying] = useState(false)
@@ -61,7 +74,9 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   const [repeat, setRepeat] = useState<0 | 1 | 2>(0)
   const [crossfade, setCrossfadeState] = useState<CrossfadeConfig>(DEFAULT_CROSSFADE)
   const [equalizer, setEqualizerState] = useState<EqualizerConfig>(() => createDefaultEqualizerConfig())
+  const [visualizer, setVisualizerState] = useState<VisualizerConfig>(() => createDefaultVisualizerConfig())
   const [audioEffectsSupported, setAudioEffectsSupported] = useState(() => Boolean(engine?.getSnapshot().audioEffectsSupported))
+  const [analysisSupported, setAnalysisSupported] = useState(() => Boolean(engine?.getSnapshot().analysisSupported))
   const [playbackError, setPlaybackError] = useState('')
   const [prefsLoaded, setPrefsLoaded] = useState(!desktop)
   const [queue, setQueueState] = useState<QueueState>(() => createEmptyQueue())
@@ -75,6 +90,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   const volumeRef = useRef(volume)
   const mutedRef = useRef(muted)
   const equalizerRef = useRef<EqualizerConfig>(equalizer)
+  const visualizerRef = useRef<VisualizerConfig>(visualizer)
   const disposeTimer = useRef<number | null>(null)
   const onRecordPlayedRef = useRef(onRecordPlayed)
   const preparedSelectionRef = useRef<QueueSelection | null>(null)
@@ -89,9 +105,10 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     volumeRef.current = volume
     mutedRef.current = muted
     equalizerRef.current = equalizer
+    visualizerRef.current = visualizer
     queueRef.current = queue
     onRecordPlayedRef.current = onRecordPlayed
-  }, [repeat, shuffle, selected, activeTracks, progress, volume, muted, equalizer, queue, onRecordPlayed])
+  }, [repeat, shuffle, selected, activeTracks, progress, volume, muted, equalizer, visualizer, queue, onRecordPlayed])
 
   const setVolume = useCallback((next: number | ((previous: number) => number)) => {
     setVolumeState((previous) => {
@@ -137,6 +154,39 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   const resetEqualizer = useCallback(() => {
     applyEqualizerUpdate((current) => resetEqualizerConfig(current))
   }, [applyEqualizerUpdate])
+
+  const applyVisualizerUpdate = useCallback((updater: (current: VisualizerConfig) => VisualizerConfig) => {
+    setVisualizerState((current) => {
+      const next = sanitizeVisualizerConfig(updater(current))
+      visualizerRef.current = next
+      if (next.enabled && engine) {
+        const supported = engine.ensureAnalysisReady()
+        setAnalysisSupported(supported)
+      }
+      return next
+    })
+  }, [engine])
+
+  const setVisualizerEnabled = useCallback((enabled: boolean) => {
+    applyVisualizerUpdate((current) => ({ ...current, enabled: Boolean(enabled) }))
+  }, [applyVisualizerUpdate])
+
+  const setVisualizerMode = useCallback((mode: VisualizerMode) => {
+    applyVisualizerUpdate((current) => ({ ...current, mode }))
+  }, [applyVisualizerUpdate])
+
+  const setVisualizerIntensity = useCallback((intensity: number) => {
+    applyVisualizerUpdate((current) => ({ ...current, intensity: clampIntensity(intensity, current.intensity) }))
+  }, [applyVisualizerUpdate])
+
+  const getFrequencyData = useCallback((target?: Uint8Array<ArrayBuffer>) => engine?.getFrequencyData(target) ?? null, [engine])
+  const getWaveformData = useCallback((target?: Uint8Array<ArrayBuffer>) => engine?.getWaveformData(target) ?? null, [engine])
+  const ensureAnalysisReady = useCallback(() => {
+    if (!engine) return false
+    const ready = engine.ensureAnalysisReady()
+    setAnalysisSupported(ready)
+    return ready
+  }, [engine])
 
   const setCrossfade = useCallback((next: Partial<CrossfadeConfig>) => {
     setCrossfadeState((previous) => {
@@ -196,6 +246,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       currentTrackId: getLocalPreferenceTrackId(track),
       position: safePosition,
       equalizer: sanitizeEqualizerConfig(equalizerRef.current),
+      visualizer: sanitizeVisualizerConfig(visualizerRef.current),
     })
   }, [desktop])
 
@@ -257,6 +308,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
         setPlaying(state.playing)
         setTransitioning(state.transitioning)
         setAudioEffectsSupported(state.audioEffectsSupported)
+        setAnalysisSupported(state.analysisSupported)
         if (state.error) {
           const safeError = state.errorCode ? createAppError(state.errorCode) : null
           setPlaybackError(safeError ? safeError.message : state.error)
@@ -372,9 +424,10 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       currentTrackId: getLocalPreferenceTrackId(selected),
       position: Number.isFinite(progressRef.current) ? Math.max(0, progressRef.current) : 0,
       equalizer,
+      visualizer,
     }
     void desktop.savePreferences(preferences)
-  }, [desktop, prefsLoaded, volume, muted, shuffle, repeat, selected, equalizer])
+  }, [desktop, prefsLoaded, volume, muted, shuffle, repeat, selected, equalizer, visualizer])
 
   useEffect(() => {
     if (!desktop || !prefsLoaded || !playing) return
@@ -395,6 +448,14 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       equalizerRef.current = nextEqualizer
       setEqualizerState(nextEqualizer)
       engine?.setEqualizer(nextEqualizer)
+    }
+    if (snapshot.preferences.visualizer !== undefined) {
+      const nextVisualizer = sanitizeVisualizerConfig(snapshot.preferences.visualizer)
+      visualizerRef.current = nextVisualizer
+      setVisualizerState(nextVisualizer)
+      if (nextVisualizer.enabled && engine) {
+        setAnalysisSupported(engine.ensureAnalysisReady())
+      }
     }
     const activeSnapshot = engine?.getSnapshot()
     const playback = applyPlaybackSnapshot(snapshot.tracks, snapshot.preferences, {
@@ -591,7 +652,9 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     repeat,
     crossfade,
     equalizer,
+    visualizer,
     audioEffectsSupported,
+    analysisSupported,
     playbackError,
     setPlaybackError,
     setVolume,
@@ -606,6 +669,12 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     setEqualizerPreamp,
     setEqualizerBalance,
     resetEqualizer,
+    setVisualizerEnabled,
+    setVisualizerMode,
+    setVisualizerIntensity,
+    getFrequencyData,
+    getWaveformData,
+    ensureAnalysisReady,
     queue,
     upcomingTracks,
     reconcileWithLibrarySnapshot,

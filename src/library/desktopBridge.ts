@@ -1,5 +1,6 @@
 import type { LocalPlaylistRecord, RecentTrackEntry, SourceTrackRef, Track } from './types'
 import type { EqualizerConfig } from '../player/equalizer.cjs'
+import type { VisualizerConfig } from '../player/visualizer.cjs'
 
 export interface PlayerPreferences {
   volume: number
@@ -9,6 +10,7 @@ export interface PlayerPreferences {
   currentTrackId: string | null
   position: number
   equalizer?: EqualizerConfig
+  visualizer?: VisualizerConfig
 }
 
 export interface LibrarySnapshot {

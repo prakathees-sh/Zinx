@@ -68,11 +68,22 @@ export default function App() {
     onPlaylistDeleted: () => nav.openLibraryFilter('Playlists'),
   })
 
+  const handleAudioDiagnostic = useCallback((event: { severity: 'info' | 'warn' | 'error'; code?: string; message: string; context?: Record<string, string | number | boolean> }) => {
+    musicSources.diagnostics.record({
+      severity: event.severity,
+      component: 'audio-engine',
+      code: event.code,
+      message: event.message,
+      context: event.context,
+    })
+  }, [musicSources.diagnostics])
+
   const playback = usePlayback({
     desktop,
     activeTracks: library.activeTracks,
     onRecordPlayed: collection.recordPlayed,
     onQueueNotice: library.setLibraryNotice,
+    onDiagnostic: handleAudioDiagnostic,
   })
 
   onSnapshotRef.current = (snapshot: LibrarySnapshot) => {
@@ -400,10 +411,15 @@ export default function App() {
           selected={playback.selected}
           selectedAlbum={selectedAlbum}
           isSelectedLiked={isSelectedLiked}
+          playing={playback.playing}
           queue={playback.queue}
           upcomingTracks={playback.upcomingTracks}
           equalizer={playback.equalizer}
+          visualizer={playback.visualizer}
           audioEffectsSupported={playback.audioEffectsSupported}
+          analysisSupported={playback.analysisSupported}
+          getFrequencyData={playback.getFrequencyData}
+          getWaveformData={playback.getWaveformData}
           onClose={() => setPanelOpen(false)}
           onToggleLike={collection.toggleLike}
           onStepQueueTo={playback.stepQueueTo}
@@ -417,6 +433,9 @@ export default function App() {
           onEqualizerPreampChange={playback.setEqualizerPreamp}
           onEqualizerBalanceChange={playback.setEqualizerBalance}
           onResetEqualizer={playback.resetEqualizer}
+          onVisualizerEnabledChange={playback.setVisualizerEnabled}
+          onVisualizerModeChange={playback.setVisualizerMode}
+          onVisualizerIntensityChange={playback.setVisualizerIntensity}
         />
       )}
 

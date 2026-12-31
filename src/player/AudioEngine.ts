@@ -13,6 +13,9 @@ interface AudioGraphState {
   bandNodes: BiquadFilterNode[]
   pannerNode: StereoPannerNode | null
   limiterNode: DynamicsCompressorNode | null
+  analyserNode: AnalyserNode | null
+  frequencyBuffer: Uint8Array<ArrayBuffer> | null
+  waveformBuffer: Uint8Array<ArrayBuffer> | null
   connectedSources: WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>
 }
 
@@ -64,6 +67,10 @@ const EQ_PRESET_TABLE: ReadonlyArray<{ id: EqualizerPresetId; bands: readonly nu
   { id: 'vocal', bands: [-2, 0.5, 3.5, 2.5, 0], preampDb: -1 },
   { id: 'balanced', bands: [1.5, 0.5, 0, 1, 1.5], preampDb: -0.5 },
 ]
+
+const DIAGNOSTIC_DEDUPE_MS = 2000
+const ANALYSER_FFT_SIZE = 256
+const ANALYSER_SMOOTHING = 0.8
 
 const EQ_MIN_DB = -12
 const EQ_MAX_DB = 12
@@ -237,6 +244,8 @@ export class AudioEngine {
   private nextDeckId = 1
   private nextTransitionId = 1
   private disposed = false
+  private lastDiagnosticKey = ''
+  private lastDiagnosticAt = -Infinity
 
   private volume = 1
   private muted = false
@@ -254,6 +263,7 @@ export class AudioEngine {
     preparedTrackKey: null,
     equalizerEnabled: false,
     audioEffectsSupported: false,
+    analysisSupported: false,
   }
 
   constructor(options: AudioEngineOptions = {}) {
@@ -265,7 +275,9 @@ export class AudioEngine {
     this.onDiagnostic = options.onDiagnostic ?? null
     this.haveMetadataState = options.haveMetadataState ?? (typeof HTMLMediaElement !== 'undefined' ? HTMLMediaElement.HAVE_METADATA : 1)
 
-    this.snapshot.audioEffectsSupported = detectAudioContextSupport(this.createAudioContextFn ?? undefined)
+    const supported = detectAudioContextSupport(this.createAudioContextFn ?? undefined)
+    this.snapshot.audioEffectsSupported = supported
+    this.snapshot.analysisSupported = supported
 
     if (options.crossfade) {
       this.setCrossfade(options.crossfade)
@@ -338,6 +350,58 @@ export class AudioEngine {
       preampDb: 0,
       balance: 0,
     })
+  }
+
+  ensureAnalysisReady(): boolean {
+    if (this.disposed) return false
+    const graph = this.ensureAudioGraph()
+    if (!graph || !graph.analyserNode) {
+      this.update({ analysisSupported: false })
+      return false
+    }
+    this.connectDeckToGraph(this.active, graph)
+    if (this.standby) this.connectDeckToGraph(this.standby, graph)
+    this.applyEqualizerToGraph(graph)
+    this.update({ analysisSupported: true })
+    return true
+  }
+
+  getAnalysisBinCount(): number {
+    return this.audioGraph?.analyserNode?.frequencyBinCount ?? 0
+  }
+
+  getFrequencyData(target?: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> | null {
+    if (this.disposed) return null
+    const graph = this.audioGraph
+    const analyser = graph?.analyserNode
+    if (!graph || !analyser) return null
+    const buffer = target && target.length >= analyser.frequencyBinCount
+      ? target
+      : graph.frequencyBuffer
+    if (!buffer) return null
+    try {
+      analyser.getByteFrequencyData(buffer)
+      return buffer
+    } catch {
+      return null
+    }
+  }
+
+  getWaveformData(target?: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> | null {
+    if (this.disposed) return null
+    const graph = this.audioGraph
+    const analyser = graph?.analyserNode
+    if (!graph || !analyser) return null
+    const buffer = target && target.length >= analyser.frequencyBinCount
+      ? target
+      : graph.waveformBuffer
+    if (!buffer) return null
+    try {
+      analyser.getByteTimeDomainData(buffer)
+      return buffer
+    } catch {
+      return null
+    }
   }
 
   setCrossfade(config: Partial<CrossfadeConfig>): void {
@@ -615,8 +679,17 @@ export class AudioEngine {
 
     this.disposeDeck(this.active)
     if (this.audioGraph) {
-      const context = this.audioGraph.context
+      const { context, analyserNode } = this.audioGraph
+      this.audioGraph.frequencyBuffer = null
+      this.audioGraph.waveformBuffer = null
       this.audioGraph = null
+      if (analyserNode) {
+        try {
+          analyserNode.disconnect()
+        } catch {
+          // Ignore disconnect errors during shutdown.
+        }
+      }
       try {
         if (typeof context.close === 'function') {
           void Promise.resolve(context.close()).catch(() => undefined)
@@ -1084,6 +1157,27 @@ export class AudioEngine {
         limiterNode.release.value = 0.1
       }
 
+      let analyserNode: AnalyserNode | null = null
+      let frequencyBuffer: Uint8Array<ArrayBuffer> | null = null
+      let waveformBuffer: Uint8Array<ArrayBuffer> | null = null
+      if (typeof context.createAnalyser === 'function') {
+        try {
+          analyserNode = context.createAnalyser()
+          analyserNode.fftSize = ANALYSER_FFT_SIZE
+          analyserNode.smoothingTimeConstant = ANALYSER_SMOOTHING
+          const binCount = analyserNode.frequencyBinCount
+          if (binCount > 0) {
+            frequencyBuffer = new Uint8Array(new ArrayBuffer(binCount))
+            waveformBuffer = new Uint8Array(new ArrayBuffer(binCount))
+          }
+        } catch {
+          analyserNode = null
+          frequencyBuffer = null
+          waveformBuffer = null
+          this.emitDiagnostic('warn', 'platform.unsupported', 'Audio visualization analyser could not be created.')
+        }
+      }
+
       let cursor: AudioNode = preampNode
       for (const band of bandNodes) {
         cursor.connect(band)
@@ -1097,6 +1191,10 @@ export class AudioEngine {
         cursor.connect(limiterNode)
         cursor = limiterNode
       }
+      if (analyserNode) {
+        cursor.connect(analyserNode)
+        cursor = analyserNode
+      }
       cursor.connect(context.destination)
 
       const graph: AudioGraphState = {
@@ -1105,6 +1203,9 @@ export class AudioEngine {
         bandNodes,
         pannerNode,
         limiterNode,
+        analyserNode,
+        frequencyBuffer,
+        waveformBuffer,
         connectedSources: new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>(),
       }
       this.audioGraph = graph
@@ -1142,9 +1243,13 @@ export class AudioEngine {
     const context = this.audioGraph?.context
     if (!context || context.state !== 'suspended' || typeof context.resume !== 'function') return
     try {
-      void Promise.resolve(context.resume()).catch(() => undefined)
+      void Promise.resolve(context.resume()).catch(() => {
+        if (!this.disposed) {
+          this.emitDiagnostic('warn', 'playback.play-failed', 'Audio context could not be resumed.')
+        }
+      })
     } catch {
-      // Ignore AudioContext resume errors.
+      this.emitDiagnostic('warn', 'playback.play-failed', 'Audio context could not be resumed.')
     }
   }
 
@@ -1172,6 +1277,13 @@ export class AudioEngine {
     context?: Record<string, string | number | boolean>,
   ): void {
     if (!this.onDiagnostic) return
+    const key = `${severity}:${code}:${message}`
+    const timestamp = this.now()
+    if (key === this.lastDiagnosticKey && timestamp - this.lastDiagnosticAt < DIAGNOSTIC_DEDUPE_MS) {
+      return
+    }
+    this.lastDiagnosticKey = key
+    this.lastDiagnosticAt = timestamp
     try {
       this.onDiagnostic({ severity, code, message, context })
     } catch {

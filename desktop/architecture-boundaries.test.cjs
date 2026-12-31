@@ -17,6 +17,7 @@ function collectFiles(dir, extensions) {
 
 test('platform-neutral modules under src/ do not import Node or Electron APIs', () => {
   const dirs = [
+    path.join(SRC_ROOT, 'core'),
     path.join(SRC_ROOT, 'library'),
     path.join(SRC_ROOT, 'music-sources'),
     path.join(SRC_ROOT, 'diagnostics'),
@@ -25,6 +26,8 @@ test('platform-neutral modules under src/ do not import Node or Electron APIs', 
     ...dirs.flatMap((dir) => collectFiles(dir, ['.cjs', '.ts'])),
     path.join(SRC_ROOT, 'platform/capabilities.cjs'),
     path.join(SRC_ROOT, 'platform/types.ts'),
+    path.join(SRC_ROOT, 'player/equalizer.cjs'),
+    path.join(SRC_ROOT, 'player/visualizer.cjs'),
   ]
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8')

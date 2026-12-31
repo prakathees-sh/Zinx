@@ -210,6 +210,7 @@ function sanitizePlaylists(rawPlaylists) {
 }
 
 const { sanitizeEqualizerConfig, validateEqualizerConfig } = require('../src/player/equalizer.cjs')
+const { sanitizeVisualizerConfig, validateVisualizerConfig } = require('../src/player/visualizer.cjs')
 
 function sanitizePreferences(value, defaults) {
   const preferences = { ...defaults }
@@ -221,12 +222,13 @@ function sanitizePreferences(value, defaults) {
   if (value.currentTrackId === null || (typeof value.currentTrackId === 'string' && TRACK_ID_PATTERN.test(value.currentTrackId))) preferences.currentTrackId = value.currentTrackId
   if (typeof value.position === 'number' && Number.isFinite(value.position) && value.position >= 0) preferences.position = value.position
   if ('equalizer' in value) preferences.equalizer = sanitizeEqualizerConfig(value.equalizer)
+  if ('visualizer' in value) preferences.visualizer = sanitizeVisualizerConfig(value.visualizer)
   return preferences
 }
 
 function validPreferences(value) {
   if (!isRecord(value)) return false
-  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer'])
+  const allowed = new Set(['volume', 'muted', 'shuffle', 'repeat', 'currentTrackId', 'position', 'equalizer', 'visualizer'])
   if (Object.keys(value).some((key) => !allowed.has(key))) return false
   return (value.volume === undefined || (typeof value.volume === 'number' && Number.isFinite(value.volume) && value.volume >= 0 && value.volume <= 100)) &&
     (value.muted === undefined || typeof value.muted === 'boolean') &&
@@ -234,7 +236,8 @@ function validPreferences(value) {
     (value.repeat === undefined || [0, 1, 2].includes(value.repeat)) &&
     (value.currentTrackId === undefined || value.currentTrackId === null || (typeof value.currentTrackId === 'string' && TRACK_ID_PATTERN.test(value.currentTrackId))) &&
     (value.position === undefined || (typeof value.position === 'number' && Number.isFinite(value.position) && value.position >= 0)) &&
-    (value.equalizer === undefined || validateEqualizerConfig(value.equalizer))
+    (value.equalizer === undefined || validateEqualizerConfig(value.equalizer)) &&
+    (value.visualizer === undefined || validateVisualizerConfig(value.visualizer))
 }
 
 function recoverBaseRecords(raw, defaults, artworkDirectory) {
