@@ -4,6 +4,7 @@ const path = require('node:path')
 const { pathToFileURL, URL } = require('node:url')
 const { createReadStream } = require('node:fs')
 const { Readable } = require('node:stream')
+const { sanitizeAppearancePreferences } = require('../src/ui/theme/themes.cjs')
 const {
   contentSecurityPolicy,
   parseProtocolTrackId,
@@ -417,12 +418,14 @@ app.whenReady().then(async () => {
     const numericVolume = typeof next.volume === 'number' ? next.volume : Number.NaN
     const numericPosition = typeof next.position === 'number' ? next.position : Number.NaN
     currentPreferences = {
+      ...currentPreferences,
       volume: Number.isFinite(numericVolume) ? Math.max(0, Math.min(100, numericVolume)) : currentPreferences.volume,
       muted: typeof next.muted === 'boolean' ? next.muted : currentPreferences.muted,
       shuffle: typeof next.shuffle === 'boolean' ? next.shuffle : currentPreferences.shuffle,
       repeat: [0, 1, 2].includes(next.repeat) ? next.repeat : currentPreferences.repeat,
       currentTrackId: typeof next.currentTrackId === 'string' || next.currentTrackId === null ? next.currentTrackId : currentPreferences.currentTrackId,
       position: Number.isFinite(numericPosition) ? Math.max(0, numericPosition) : currentPreferences.position,
+      ...('appearance' in next ? { appearance: sanitizeAppearancePreferences(next.appearance) } : {}),
     }
     await writeStore(currentPreferences)
   }))

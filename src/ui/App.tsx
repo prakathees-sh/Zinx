@@ -17,6 +17,7 @@ import {
 import type { LibrarySortMode } from '../library/libraryBrowse.cjs'
 import type { LibrarySnapshot } from '../library/desktopBridge'
 import { resolvePlatformAdapter } from '../platform/resolvePlatformAdapter'
+import { useAppearance } from './hooks/useAppearance'
 import { useCollection } from './hooks/useCollection'
 import { useLibrary } from './hooks/useLibrary'
 import { useMusicSources } from './hooks/useMusicSources'
@@ -24,6 +25,7 @@ import { useNavigation } from './hooks/useNavigation'
 import { usePlayback } from './hooks/usePlayback'
 import type { QualifiedAlbumEntry } from './types'
 import { albumPalette, toMockAlbum } from './utils/format'
+import { AppearancePopover } from './components/AppearancePopover'
 import { FolderStatusList } from './components/FolderStatusList'
 import { HomeView } from './components/HomeView'
 import { Icon } from './components/Icon'
@@ -43,9 +45,10 @@ export default function App() {
   }))
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [sort, setSort] = useState<LibrarySortMode>('Recently added')
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
-  const [accent, setAccent] = useState('#8e7cf6')
+  const [artworkAccent, setArtworkAccent] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchFocusRequestedRef = useRef(false)
 
@@ -90,9 +93,12 @@ export default function App() {
     onDiagnostic: handleAudioDiagnostic,
   })
 
+  const appearance = useAppearance({ desktop, artworkAccent })
+
   onSnapshotRef.current = (snapshot: LibrarySnapshot) => {
     collection.applyCollectionSnapshot(snapshot)
     playback.reconcileWithLibrarySnapshot(snapshot)
+    appearance.applySnapshotAppearance(snapshot)
   }
 
   // Derived browsing collections (no duplicated state)
@@ -204,7 +210,7 @@ export default function App() {
   useEffect(() => {
     const selected = playback.selected
     if (!selected?.artworkUrl) {
-      setAccent(selected ? albumPalette(selected.album?.id ?? selected.id) : '#8e7cf6')
+      setArtworkAccent(selected ? albumPalette(selected.album?.id ?? selected.id) : null)
       return
     }
     const image = new Image()
@@ -222,19 +228,24 @@ export default function App() {
         for (let index = 0; index < pixels.length; index += 4) {
           if (pixels[index + 3] > 100) { red += pixels[index]; green += pixels[index + 1]; blue += pixels[index + 2]; count += 1 }
         }
-        if (count) setAccent(`rgb(${Math.round(red / count)}, ${Math.round(green / count)}, ${Math.round(blue / count)})`)
+        const toHex = (value: number) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')
+        if (count) setArtworkAccent(`#${toHex(red / count)}${toHex(green / count)}${toHex(blue / count)}`)
       } catch {
-        setAccent(albumPalette(selected.album?.id ?? selected.id))
+        setArtworkAccent(albumPalette(selected.album?.id ?? selected.id))
       }
     }
-    image.onerror = () => setAccent(albumPalette(selected.album?.id ?? selected.id))
+    image.onerror = () => setArtworkAccent(albumPalette(selected.album?.id ?? selected.id))
     image.src = selected.artworkUrl
   }, [playback.selected])
 
   const selectedTrackKey = playback.selected ? getTrackIdentityKey(playback.selected) : undefined
   const isSelectedLiked = Boolean(selectedTrackKey && collection.liked.includes(selectedTrackKey))
   const selectedAlbum = (playback.selected?.album as MockAlbum | undefined) ?? activeAlbums[0] ?? mockAlbums[0]
-  const appStyle = { '--accent': accent, '--accent-soft': `${accent}28` } as CSSProperties
+  const appStyle = {
+    '--accent': appearance.resolved.accent.accent,
+    '--accent-soft': appearance.resolved.accent.soft,
+    '--accent-edge': appearance.resolved.accent.edge,
+  } as CSSProperties
   const libraryViewState = getLibraryViewState(library.libraryLoadState, library.activeTracks.length, library.folderStatuses)
   const needsLibraryPanel = Boolean(desktop && (libraryViewState === 'loading' || libraryViewState === 'failed' || libraryViewState === 'empty' || (libraryViewState === 'partial' && library.activeTracks.length === 0)))
   const operationFeedback = getLibraryOperationFeedback(library.pendingOperation)
@@ -246,6 +257,13 @@ export default function App() {
     if (!albumEntry || !albumEntry.tracks.length) return
     playback.playContextTracks(albumEntry.tracks, { type: 'album', id: albumEntry.key, label: albumEntry.album.title }, shouldShuffle)
   }, [aggregatedAlbums, playback])
+
+  const handleToggleAppearance = useCallback(() => setAppearanceOpen((open) => !open), [])
+  const handleCloseAppearance = useCallback(() => {
+    setAppearanceOpen(false)
+    const trigger = document.querySelector<HTMLButtonElement>('[data-appearance-trigger="true"]')
+    trigger?.focus({ preventScroll: true })
+  }, [])
 
   return (
     <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-collapsed'} ${panelOpen ? 'now-playing-open' : ''}`} style={appStyle}>
@@ -268,9 +286,23 @@ export default function App() {
           sidebarOpen={sidebarOpen}
           canBack={nav.canBack}
           canForward={nav.canForward}
+          appearanceOpen={appearanceOpen}
           onExpandSidebar={() => setSidebarOpen(true)}
           onBack={nav.handleBack}
           onForward={nav.handleForward}
+          onToggleAppearance={handleToggleAppearance}
+        />
+        <AppearancePopover
+          open={appearanceOpen}
+          preferences={appearance.preferences}
+          resolved={appearance.resolved}
+          onClose={handleCloseAppearance}
+          onThemeChange={appearance.setThemeId}
+          onAccentModeChange={appearance.setAccentMode}
+          onCustomAccentChange={appearance.setCustomAccent}
+          onAmbientGlowChange={appearance.setAmbientGlow}
+          onReduceMotionChange={appearance.setReduceMotion}
+          onReset={appearance.resetAppearance}
         />
         <div
           className="content-scroll"

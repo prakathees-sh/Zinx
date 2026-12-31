@@ -1,6 +1,7 @@
 import type { LocalPlaylistRecord, RecentTrackEntry, SourceTrackRef, Track } from './types'
 import type { EqualizerConfig } from '../player/equalizer.cjs'
 import type { VisualizerConfig } from '../player/visualizer.cjs'
+import type { AppearancePreferences } from '../ui/theme/themes.cjs'
 
 export interface PlayerPreferences {
   volume: number
@@ -11,6 +12,7 @@ export interface PlayerPreferences {
   position: number
   equalizer?: EqualizerConfig
   visualizer?: VisualizerConfig
+  appearance?: AppearancePreferences
 }
 
 export interface LibrarySnapshot {
@@ -44,7 +46,7 @@ export interface ZinxDesktopBridge {
   reorderPlaylistTrack(input: { id: string; fromIndex: number; toIndex: number }): Promise<LibrarySnapshot>
   toggleLikedTrack(trackRef: SourceTrackRef): Promise<LibrarySnapshot>
   recordPlayedTrack(trackRef: SourceTrackRef): Promise<LibrarySnapshot>
-  savePreferences(preferences: PlayerPreferences): Promise<void>
+  savePreferences(preferences: Partial<PlayerPreferences>): Promise<void>
 }
 
 declare global {

@@ -4,16 +4,20 @@ export function Topbar({
   sidebarOpen,
   canBack,
   canForward,
+  appearanceOpen = false,
   onExpandSidebar,
   onBack,
   onForward,
+  onToggleAppearance,
 }: {
   sidebarOpen: boolean
   canBack: boolean
   canForward: boolean
+  appearanceOpen?: boolean
   onExpandSidebar: () => void
   onBack: () => void
   onForward: () => void
+  onToggleAppearance?: () => void
 }) {
   return (
     <header className="topbar">
@@ -32,7 +36,17 @@ export function Topbar({
       </div>
       <div className="topbar-right">
         <span className="local-badge"><span />Local mode</span>
-        <button className="profile-button" aria-label="ZINX profile">Z</button>
+        <button
+          type="button"
+          className={`profile-button ${appearanceOpen ? 'is-active' : ''}`}
+          data-appearance-trigger="true"
+          aria-label="Appearance settings"
+          aria-haspopup="dialog"
+          aria-expanded={appearanceOpen}
+          onClick={onToggleAppearance}
+        >
+          Z
+        </button>
       </div>
     </header>
   )
