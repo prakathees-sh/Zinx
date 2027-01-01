@@ -99,7 +99,19 @@ Supported availability statuses: `loading`, `available`, `unavailable`, `failed`
 - Tests use fake clocks, controlled promises, and injected timers with zero real network calls or provider accounts.
 - Enforces platform-neutral boundaries (no `node:`, `electron`, `eval`, or `new Function` under `src/streaming/`), credential redaction, renderer-safe JSON serialization, and unchanged Electron IPC boundaries.
 
+## M10.8 — Official Provider Adapters (`src/streaming/adapters/`)
+
+All provider-specific endpoints and payload mappers are isolated under `src/streaming/adapters/` and integrate directly with `StreamingProviderRegistry`, `createSearchCoordinator`, `createMetadataCache`, `createProviderPlaybackCoordinator`, `createAuthLifecycleManager`, and `createProviderResilienceManager`.
+
+| Provider | Module | Official API | Auth Required | Permitted Playback Handoff | Status |
+| --- | --- | --- | --- | --- | --- |
+| **Audius** | `src/streaming/adapters/audius.cjs` | `https://api.audius.co/v1/tracks/search` & `/v1/tracks/{id}/stream` | None for public read/search (optional `apiKey` for higher rate limits) | `external-app` (`https://audius.co/...`), `licensed-stream` | Implemented adapter (tested with mocked responses; live playback unverified) |
+| **Deezer** | `src/streaming/adapters/deezer.cjs` | `https://api.deezer.com/search` | None for public catalog search | `external-app` (`https://www.deezer.com/track/{id}`), `official-embed` (`https://widget.deezer.com/widget/dark/track/{id}`); full-track streaming explicitly rejected without Deezer SDK + OAuth | Implemented adapter (tested with mocked responses; live playback unverified) |
+| **Spotify** | `src/streaming/adapters/spotify.cjs` | `https://api.spotify.com/v1/search` | OAuth Bearer token (`getAccessToken` injected outside renderer) | `official-embed`, `external-app`, `licensed-stream` (Web Playback SDK URI handoff requiring Premium + `streaming`, `user-read-private`, `user-modify-playback-state` scopes) | Implemented adapter (requires developer app credentials & user OAuth; live playback unverified) |
+
 ## Current Limitations
 
-- All M10.1–M10.7 modules provide platform-neutral **infrastructure** only: contracts, registry, `MusicSource` adapter bridge, concurrent search coordinator, metadata normalization/caching, playback handoff coordinator, auth lifecycle manager, error normalization, retry policies, circuit breakers, and resilience diagnostics.
-- No live streaming provider, OAuth flow, OS keychain credential backend, or UI wiring is implemented yet.
+- All M10.1–M10.8 modules remain platform-neutral and avoid scraping, DRM bypass, ad/subscription circumvention, or credential exposure to the renderer.
+- Live playback has **not** been verified against live provider accounts.
+- OAuth flows, OS keychain credential storage, live Web Playback SDK embedding, and UI wiring are not yet implemented.
+- Credentials/approvals still required for live use: Spotify developer app Client ID + OAuth PKCE flow + user Premium account for Web Playback SDK; Deezer OAuth + official SDK approval for full-track playback; optional Audius API key for higher rate limits.
