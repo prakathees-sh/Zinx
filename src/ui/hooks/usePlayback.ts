@@ -24,6 +24,7 @@ import {
 import type { PlaybackContext, QueueSelection, QueueState } from '../../library/queue.cjs'
 import { createAppError } from '../../diagnostics/errors.cjs'
 import { AudioEngine } from '../../player/AudioEngine'
+import { isTrustedAudiusStreamUrl } from '../../streaming/playbackSource.cjs'
 import {
   applyPreset,
   clampBalance,
@@ -95,6 +96,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   const onRecordPlayedRef = useRef(onRecordPlayed)
   const preparedSelectionRef = useRef<QueueSelection | null>(null)
   const shufflePlayedKeysRef = useRef<Set<string>>(new Set())
+  const trackLoadRequestRef = useRef(0)
 
   useEffect(() => {
     repeatRef.current = repeat
@@ -251,7 +253,68 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   }, [desktop])
 
   const startTrackPlayback = useCallback((playableTrack: Track, generation: number) => {
+    const requestId = trackLoadRequestRef.current + 1
+    trackLoadRequestRef.current = requestId
     if (engine) {
+      if (playableTrack.sourceId === 'audius') {
+        if (playableTrack.isAvailable === false) {
+          setPlaybackError('This Audius track is not available for streaming.')
+          setStatus('failed')
+          setPlaying(false)
+          return
+        }
+        if (!desktop?.getAudiusStreamUrl) {
+          setPlaybackError('Audius streaming is unavailable in this desktop session.')
+          setStatus('failed')
+          setPlaying(false)
+          return
+        }
+        preparedSelectionRef.current = null
+        engine.stop()
+        trackRef.current = playableTrack
+        setSelected(playableTrack)
+        setProgress(0)
+        progressRef.current = 0
+        setDuration(playableTrack.durationMs / 1000)
+        setPlaybackError('')
+        setStatus('loading')
+        setPlaying(false)
+        void desktop.getAudiusStreamUrl({ sourceId: 'audius', id: playableTrack.id }).then((result) => {
+          if (requestId !== trackLoadRequestRef.current || !isCurrentPlaybackGeneration(queueRef.current, generation)) return
+          if (result.sourceId !== 'audius' || result.trackId !== playableTrack.id || !isTrustedAudiusStreamUrl(playableTrack, result.audioUrl)) {
+            setStatus('failed')
+            setPlaybackError('Audius returned an invalid stream handoff.')
+            return
+          }
+          const streamTrack = { ...playableTrack, audioUrl: result.audioUrl }
+          if (!engine.load(streamTrack)) {
+            setPlaybackError('The Audius stream could not be loaded.')
+            setStatus('failed')
+            return
+          }
+          trackRef.current = streamTrack
+          setSelected(streamTrack)
+          savePreferencesSafe(streamTrack, 0)
+          void engine.play().then(() => {
+            if (requestId !== trackLoadRequestRef.current || !isCurrentPlaybackGeneration(queueRef.current, generation)) return
+            const snap = engine.getSnapshot()
+            if (snap.error || !snap.playing) return
+            onRecordPlayedRef.current(streamTrack)
+          })
+        }).catch(() => {
+          if (requestId !== trackLoadRequestRef.current || !isCurrentPlaybackGeneration(queueRef.current, generation)) return
+          setPlaying(false)
+          setStatus('failed')
+          setPlaybackError('Audius could not resolve this track for streaming.')
+        })
+        return
+      }
+      if (playableTrack.sourceId !== LOCAL_LIBRARY_SOURCE_ID) {
+        setPlaybackError('In-player playback is not supported for this provider. Open its official player instead.')
+        setStatus('failed')
+        setPlaying(false)
+        return
+      }
       const sourceError = getAudioSourceError(playableTrack.audioUrl)
       if (sourceError) {
         setPlaybackError(sourceError)
@@ -288,7 +351,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
     setStatus('playing')
     setPlaying(true)
     onRecordPlayedRef.current(playableTrack)
-  }, [engine, savePreferencesSafe])
+  }, [desktop, engine, savePreferencesSafe])
 
   const stepQueueTo = useCallback((index: number, track: Track) => {
     const nextQueue = selectQueueIndex(queueRef.current, index)
@@ -310,6 +373,10 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
         setAudioEffectsSupported(state.audioEffectsSupported)
         setAnalysisSupported(state.analysisSupported)
         if (state.error) {
+          if (selected?.sourceId === 'audius') {
+            setPlaybackError('This Audius track could not be streamed. It may be gated, unavailable, or temporarily offline.')
+            return
+          }
           const safeError = state.errorCode ? createAppError(state.errorCode) : null
           setPlaybackError(safeError ? safeError.message : state.error)
         } else if (state.playing) {
@@ -340,6 +407,8 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       disposeTimer.current = window.setTimeout(() => engine.dispose(), 0)
     }
   }, [engine])
+
+  useEffect(() => () => { trackLoadRequestRef.current += 1 }, [])
 
   // Keep the standby deck synchronized with the upcoming track.
   useEffect(() => {
@@ -438,7 +507,10 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
   }, [desktop, prefsLoaded, playing, selected, savePreferencesSafe])
 
   const reconcileWithLibrarySnapshot = useCallback((snapshot: LibrarySnapshot) => {
-    commitQueue(reconcileQueueWithLibrary(queueRef.current, snapshot.tracks))
+    const providerTracksInQueue = queueRef.current.items.filter((track) => track.sourceId !== LOCAL_LIBRARY_SOURCE_ID)
+    const providerTracksInView = tracksRef.current.filter((track) => track.sourceId !== LOCAL_LIBRARY_SOURCE_ID)
+    const availableTracks = [...snapshot.tracks, ...providerTracksInQueue, ...providerTracksInView]
+    commitQueue(reconcileQueueWithLibrary(queueRef.current, availableTracks))
     setVolume(snapshot.preferences.volume)
     setMuted(snapshot.preferences.muted)
     setShuffle(snapshot.preferences.shuffle)
@@ -458,7 +530,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       }
     }
     const activeSnapshot = engine?.getSnapshot()
-    const playback = applyPlaybackSnapshot(snapshot.tracks, snapshot.preferences, {
+    const playback = applyPlaybackSnapshot(availableTracks, snapshot.preferences, {
       trackId: trackRef.current?.id ?? null,
       sourceId: trackRef.current?.sourceId ?? null,
       trackKey: trackRef.current ? getTrackIdentityKey(trackRef.current) : null,
@@ -550,16 +622,21 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       progressRef.current = position
       savePreferencesSafe(selected, position)
     } else {
+      if (status === 'loading') return
       const selectedKey = getTrackIdentityKey(selected)
-      const playableTrack = tracksRef.current.find(
-        (track) => getTrackIdentityKey(track) === selectedKey && track.sourceId === LOCAL_LIBRARY_SOURCE_ID && track.audioUrl?.startsWith('zinx-audio://'),
-      )
+      const playableTrack = selected.sourceId === 'audius'
+        ? (isTrustedAudiusStreamUrl(selected, selected.audioUrl) ? selected : null)
+        : tracksRef.current.find(
+          (track) => getTrackIdentityKey(track) === selectedKey && track.sourceId === LOCAL_LIBRARY_SOURCE_ID && track.audioUrl?.startsWith('zinx-audio://'),
+        )
       if (!playableTrack) {
         setPlaybackError(createAppError('playback.unavailable').message)
         setStatus('failed')
         return
       }
-      const sourceError = getAudioSourceError(playableTrack.audioUrl)
+      const sourceError = playableTrack.sourceId === 'audius'
+        ? null
+        : getAudioSourceError(playableTrack.audioUrl)
       if (sourceError) {
         setPlaybackError(sourceError)
         setStatus('failed')
@@ -567,7 +644,7 @@ export function usePlayback({ desktop, activeTracks, onRecordPlayed, onQueueNoti
       }
       void engine.play()
     }
-  }, [engine, playing, savePreferencesSafe, selected])
+  }, [engine, playing, savePreferencesSafe, selected, status])
 
   const seekPlayback = useCallback((position: number) => {
     if (typeof position !== 'number' || !Number.isFinite(position)) return

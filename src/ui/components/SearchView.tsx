@@ -11,6 +11,8 @@ export function SearchView({
   query,
   searchInputRef,
   searchResults,
+  providerTracks = [],
+  providerMessage = '',
   needsLibraryPanel,
   libraryViewState,
   libraryNotice,
@@ -32,6 +34,8 @@ export function SearchView({
   query: string
   searchInputRef: RefObject<HTMLInputElement | null>
   searchResults: Track[]
+  providerTracks?: Track[]
+  providerMessage?: string
   needsLibraryPanel: boolean
   libraryViewState: 'loading' | 'failed' | 'empty' | 'populated' | 'partial'
   libraryNotice: string
@@ -104,6 +108,27 @@ export function SearchView({
           <EmptyState title={searchPresentation.emptyTitle} copy={searchPresentation.emptyCopy} />
         )}
       </section>
+      {query.trim() && (providerTracks.length > 0 || providerMessage) && (
+        <section className="section-block results-block" aria-label="Streaming provider results">
+          <div className="section-heading">
+            <div><p className="kicker">AUDIO SOURCES</p><h2>Streaming results</h2></div>
+            <span className="result-count">{providerTracks.length} tracks</span>
+          </div>
+          {providerTracks.length ? (
+            <TrackTable
+              items={providerTracks}
+              selected={selectedTrackKey}
+              playing={playingTrackKey}
+              onPlay={(track) => onPlayTrack(track, providerTracks, { type: 'search', label: `Provider search: ${query.trim()}` })}
+              onQueue={onQueue}
+              onPlayNext={onPlayNext}
+              likedKeys={likedKeySet}
+              onToggleLike={onToggleLike}
+            />
+          ) : <p className="muted-copy">{providerMessage || 'No provider results.'}</p>}
+          {providerMessage && providerTracks.length > 0 && <p className="muted-copy">{providerMessage}</p>}
+        </section>
+      )}
     </>
   )
 }

@@ -197,7 +197,7 @@ function contentSecurityPolicy(developmentOrigin) {
     `style-src 'self'${developmentStyles}`,
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' zinx-art:",
-    "media-src 'self' zinx-audio:",
+    "media-src 'self' zinx-audio: https://api.audius.co https://*.audius.co",
     `connect-src 'self' zinx-audio: zinx-art:${developmentConnect}`,
     "font-src 'self'",
     "object-src 'none'",

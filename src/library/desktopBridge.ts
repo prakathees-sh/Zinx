@@ -36,6 +36,19 @@ export interface FolderAvailability {
   trackCount?: number
 }
 
+export interface ProviderAccountSnapshot {
+  providerId: string
+  status: 'disconnected' | 'connecting' | 'connected' | 'refreshing' | 'expired' | 'revoked' | 'failed'
+  accountLabel: string | null
+  expiresAt: number | null
+  scopes: string[]
+  hasSession: boolean
+  hasRequiredScopes: boolean
+  storageKind: string
+  error: { code: string; message: string; retryable: boolean } | null
+  updatedAt: number
+}
+
 export interface ZinxDesktopBridge {
   getLibrary(): Promise<LibrarySnapshot>
   addMusicFolder(): Promise<LibrarySnapshot | null>
@@ -51,6 +64,14 @@ export interface ZinxDesktopBridge {
   toggleLikedTrack(trackRef: SourceTrackRef): Promise<LibrarySnapshot>
   recordPlayedTrack(trackRef: SourceTrackRef): Promise<LibrarySnapshot>
   savePreferences(preferences: Partial<PlayerPreferences>): Promise<void>
+  searchStreaming?(query: string): Promise<{ state: string; query: string; tracks: Track[]; providers: Array<{ providerId: string; providerName: string; status: string }> }>
+  handoffStreamingTrack?(trackRef: SourceTrackRef): Promise<{ accepted: boolean; providerId: string }>
+  getAudiusStreamUrl?(trackRef: SourceTrackRef): Promise<{ sourceId: 'audius'; trackId: string; audioUrl: string }>
+  getStreamingAccounts?(): Promise<ProviderAccountSnapshot[]>
+  connectStreamingAccount?(providerId: string): Promise<ProviderAccountSnapshot>
+  cancelStreamingConnect?(providerId: string): Promise<{ cancelled: boolean }>
+  disconnectStreamingAccount?(providerId: string): Promise<ProviderAccountSnapshot>
+  refreshStreamingAccount?(providerId: string): Promise<ProviderAccountSnapshot>
 }
 
 declare global {

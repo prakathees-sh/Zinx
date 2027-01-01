@@ -285,6 +285,8 @@ function toTrackDisplayMetadata(normalizedTrack) {
     title: normalizeOptionalString(normalizedTrack.title) ?? DEFAULT_UNTITLED_TRACK,
     artists: Object.freeze(artists),
     durationMs: Math.round(durationSeconds * 1000),
+    isAvailable: normalizedTrack.isAvailable !== false,
+    ...(typeof normalizedTrack.unavailableReason === 'string' ? { unavailableReason: normalizedTrack.unavailableReason } : {}),
   }
 
   if (safeArtwork) {

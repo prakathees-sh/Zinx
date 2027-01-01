@@ -25,6 +25,7 @@ files:
   - "!docs/**"
   - "!scripts/**"
   - "!cli/**"
+  - "!android/**"
 
 linux:
   target:

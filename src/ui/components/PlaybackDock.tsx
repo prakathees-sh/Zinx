@@ -51,8 +51,9 @@ export function PlaybackDock({
   const safeDuration = Math.max(1, duration)
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (progress / duration) * 100)) : 0
   const artistNames = selected?.artists.map((a) => a.name).filter(Boolean).join(', ')
+  const providerName = selected?.sourceId === 'audius' ? 'Audius' : selected?.sourceId === 'spotify' ? 'Spotify' : selected?.sourceId === 'deezer' ? 'Deezer' : null
   const subtitle = selected
-    ? [artistNames, selected.album?.title].filter(Boolean).join(' · ')
+    ? [providerName, artistNames, selected.album?.title].filter(Boolean).join(' · ')
     : 'Your music will show up here'
 
   return (

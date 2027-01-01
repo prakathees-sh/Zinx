@@ -45,6 +45,8 @@ export interface Track {
   year?: number
   genre?: string
   addedAt?: number
+  isAvailable?: boolean
+  unavailableReason?: string
 }
 
 export interface Playlist {

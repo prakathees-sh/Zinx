@@ -438,6 +438,9 @@ export class AudioEngine {
     deck.gain = 1
     deck.pendingSeek = Number.isFinite(position) ? Math.max(0, position) : 0
     deck.audio.preload = 'metadata'
+    // Audius is cross-origin. Anonymous CORS keeps Web Audio effects usable
+    // without sending credentials to the provider.
+    deck.audio.crossOrigin = track.sourceId === 'audius' ? 'anonymous' : null
     this.applyDeckVolume(deck)
     deck.audio.muted = this.muted
 

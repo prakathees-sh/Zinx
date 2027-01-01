@@ -14,9 +14,19 @@ import {
   MIN_CROSSFADE_SECONDS,
 } from '../preferences/userPreferences.cjs'
 import type { UserPreferences } from '../preferences/userPreferences.cjs'
+import type { ProviderAccountSnapshot } from '../../library/desktopBridge'
+import { ProviderAccountsSection } from './ProviderAccountsSection'
 import { Icon } from './Icon'
 
-type SettingsTab = 'appearance' | 'preferences'
+type SettingsTab = 'appearance' | 'preferences' | 'provider-accounts'
+export interface ProviderAccountManagementProps {
+  accounts: ProviderAccountSnapshot[]
+  busyProvider: string | null
+  onConnect: (providerId: string) => void
+  onCancel: (providerId: string) => void
+  onDisconnect: (providerId: string) => void
+  onRefresh: (providerId: string) => void
+}
 
 const ACCENT_SOURCE_OPTIONS: Array<{ id: AccentMode; label: string }> = [
   { id: 'artwork', label: 'Artwork' },
@@ -35,6 +45,7 @@ export const AppearancePopover = memo(function AppearancePopover({
   preferences,
   resolved,
   userPreferences,
+  providerAccounts,
   onClose,
   onThemeChange,
   onAccentModeChange,
@@ -49,6 +60,7 @@ export const AppearancePopover = memo(function AppearancePopover({
   preferences: AppearancePreferences
   resolved: ResolvedAppearance
   userPreferences?: UserPreferences
+  providerAccounts?: ProviderAccountManagementProps
   onClose: () => void
   onThemeChange: (themeId: string) => void
   onAccentModeChange: (mode: AccentMode) => void
@@ -64,8 +76,10 @@ export const AppearancePopover = memo(function AppearancePopover({
   const errorId = useId()
   const appearanceTabId = useId()
   const preferencesTabId = useId()
+  const providerAccountsTabId = useId()
   const appearancePanelId = useId()
   const preferencesPanelId = useId()
+  const providerAccountsPanelId = useId()
   const crossfadeId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
@@ -138,7 +152,7 @@ export const AppearancePopover = memo(function AppearancePopover({
   return (
     <div
       ref={panelRef}
-      className="appearance-popover"
+      className={`appearance-popover ${activeTab === 'provider-accounts' ? 'is-provider-wide' : ''}`}
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}
@@ -147,7 +161,7 @@ export const AppearancePopover = memo(function AppearancePopover({
       <div className="appearance-header">
         <div>
           <p className="kicker">Settings</p>
-          <h2 id={titleId}>{activeTab === 'appearance' ? 'Appearance' : 'Preferences'}</h2>
+          <h2 id={titleId}>{activeTab === 'appearance' ? 'Appearance' : activeTab === 'preferences' ? 'Preferences' : 'Provider accounts'}</h2>
         </div>
         <button
           type="button"
@@ -159,7 +173,7 @@ export const AppearancePopover = memo(function AppearancePopover({
         </button>
       </div>
 
-      {userPreferences && onUserPreferencesChange && (
+      {(Boolean(userPreferences && onUserPreferencesChange) || Boolean(providerAccounts)) && (
         <div className="appearance-segmented" role="tablist" aria-label="Settings sections">
           <button
             id={appearanceTabId}
@@ -172,6 +186,19 @@ export const AppearancePopover = memo(function AppearancePopover({
           >
             Appearance
           </button>
+          {providerAccounts && (
+            <button
+              id={providerAccountsTabId}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'provider-accounts'}
+              aria-controls={providerAccountsPanelId}
+              className={`appearance-segment ${activeTab === 'provider-accounts' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('provider-accounts')}
+            >
+              Provider accounts
+            </button>
+          )}
           <button
             id={preferencesTabId}
             type="button"
@@ -473,6 +500,11 @@ export const AppearancePopover = memo(function AppearancePopover({
               </button>
             </footer>
           )}
+        </div>
+      )}
+      {activeTab === 'provider-accounts' && providerAccounts && (
+        <div id={providerAccountsPanelId} role="tabpanel" aria-labelledby={providerAccountsTabId} className="appearance-tabpanel">
+          <ProviderAccountsSection {...providerAccounts} />
         </div>
       )}
     </div>

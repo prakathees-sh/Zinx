@@ -1,4 +1,5 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, session } = require('electron')
+/* global AbortController */
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell, safeStorage } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL, URL } = require('node:url')
@@ -37,6 +38,10 @@ const { STORE_VERSION, createMutationQueue, loadStoreFile, normalizeFolderPaths,
 const { createScanCoordinator, scanLibrary: scanFolders } = require('./scanner.cjs')
 const { cleanupOrphanedArtwork, persistThenCleanup } = require('./artwork.cjs')
 const { reconcilePlayback } = require('../src/library/playbackLifecycle.cjs')
+const { createStreamingRuntime } = require('../src/streaming/runtime.cjs')
+const { createAuthLifecycleManager } = require('../src/streaming/auth.cjs')
+const { createAudiusAuthAdapter, createDeezerAuthAdapterBoundary, createSpotifyAuthAdapter } = require('./provider-auth.cjs')
+const { createEncryptedCredentialStorage } = require('./credential-storage.cjs')
 const { projectFolderStatuses } = require('./folder-status.cjs')
 const { containsPath, countTracksByFolder, findSavedFolder, mergeSingleFolderScan, normalizeComparablePath, reconcileScanWithSavedFolders, removeFolderFromLibrary } = require('./folders.cjs')
 
@@ -69,6 +74,9 @@ const enqueueMutation = createMutationQueue()
 let storePersistenceAllowed = true
 let mainWindow = null
 const coordinateScan = createScanCoordinator()
+let streamingRuntime = null
+let streamingAuthManager = null
+const streamingAuthControllers = new Map()
 
 function getStorePath() { return path.join(app.getPath('userData'), 'zinx-library.json') }
 function getArtworkDirectory() { return path.join(app.getPath('userData'), 'artwork') }
@@ -337,6 +345,26 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   await readStore()
+  const credentialStorage = createEncryptedCredentialStorage({
+    safeStorage,
+    filePath: path.join(app.getPath('userData'), 'streaming-credentials.enc'),
+  })
+  streamingAuthManager = createAuthLifecycleManager({ storage: credentialStorage, expiryBufferMs: 60_000 })
+  const openOAuthUrl = (url) => shell.openExternal(url)
+  streamingAuthManager.registerAdapter(createSpotifyAuthAdapter({ openExternal: openOAuthUrl }))
+  streamingAuthManager.registerAdapter(createAudiusAuthAdapter({ openExternal: openOAuthUrl }))
+  streamingAuthManager.registerAdapter(createDeezerAuthAdapterBoundary())
+  await Promise.all(['spotify', 'audius', 'deezer'].map((providerId) => streamingAuthManager.restore(providerId)))
+  streamingRuntime = createStreamingRuntime({
+    audius: {
+      getApiKey: () => process.env.ZINX_AUDIUS_API_KEY ?? null,
+      onAuthFailure: () => streamingAuthManager.markRevoked('audius'),
+    },
+    spotify: {
+      getAccessToken: () => streamingAuthManager.getAccessToken('spotify'),
+      onAuthFailure: () => streamingAuthManager.markRevoked('spotify'),
+    },
+  })
   const policy = contentSecurityPolicy(developmentOrigin)
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType !== 'mainFrame') return callback({})
@@ -369,6 +397,63 @@ app.whenReady().then(async () => {
     catch { return new globalThis.Response(null, { status: 404 }) }
   })
   registerTrustedHandler(ipcMain, 'library:get', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => snapshot({ ...currentPreferences }))
+  registerTrustedHandler(ipcMain, 'streaming:search', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || typeof args[0] !== 'string' || args[0].length > 200) throw new Error('Invalid request')
+  }, async (_event, query) => {
+    const result = await streamingRuntime.search.search(query, { timeoutMs: 8000 })
+    return { state: result.state, query: result.query, tracks: result.tracks, providers: result.providers.map(({ providerId, providerName, status }) => ({ providerId, providerName, status })) }
+  })
+  registerTrustedHandler(ipcMain, 'streaming:accounts', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, () => (
+    ['spotify', 'audius', 'deezer'].map((providerId) => streamingAuthManager.checkExpiry(providerId))
+  ))
+  registerTrustedHandler(ipcMain, 'streaming:connect', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || !['spotify', 'audius', 'deezer'].includes(args[0])) throw new Error('Invalid request')
+  }, async (_event, providerId) => {
+    streamingAuthControllers.get(providerId)?.abort()
+    const controller = new AbortController()
+    streamingAuthControllers.set(providerId, controller)
+    try { return await streamingAuthManager.connect(providerId, { signal: controller.signal }) }
+    finally { if (streamingAuthControllers.get(providerId) === controller) streamingAuthControllers.delete(providerId) }
+  })
+  registerTrustedHandler(ipcMain, 'streaming:cancel-connect', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || !['spotify', 'audius', 'deezer'].includes(args[0])) throw new Error('Invalid request')
+  }, (_event, providerId) => { streamingAuthControllers.get(providerId)?.abort(); return { cancelled: true } })
+  registerTrustedHandler(ipcMain, 'streaming:disconnect', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || !['spotify', 'audius', 'deezer'].includes(args[0])) throw new Error('Invalid request')
+  }, (_event, providerId) => {
+    streamingAuthControllers.get(providerId)?.abort()
+    return streamingAuthManager.disconnect(providerId)
+  })
+  registerTrustedHandler(ipcMain, 'streaming:refresh', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || !['spotify', 'audius', 'deezer'].includes(args[0])) throw new Error('Invalid request')
+  }, (_event, providerId) => streamingAuthManager.refresh(providerId))
+  registerTrustedHandler(ipcMain, 'streaming:handoff', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || !args[0] || typeof args[0].sourceId !== 'string' || typeof args[0].id !== 'string') throw new Error('Invalid request')
+    if (!['audius', 'deezer', 'spotify'].includes(args[0].sourceId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(args[0].id)) throw new Error('Invalid request')
+  }, async (_event, trackRef) => {
+    const provider = streamingRuntime.registry.get(trackRef.sourceId)
+    if (!provider) throw new Error('Invalid request')
+    const result = await provider.createPlaybackHandoff({ trackRef, mode: 'external-app' })
+    const target = result?.externalUrl
+    let parsed
+    try { parsed = new URL(target) } catch { throw new Error('Request failed') }
+    const allowedHosts = { audius: 'audius.co', deezer: 'www.deezer.com', spotify: 'open.spotify.com' }
+    if (parsed.protocol !== 'https:' || parsed.hostname !== allowedHosts[trackRef.sourceId]) throw new Error('Request failed')
+    await shell.openExternal(parsed.href)
+    return { accepted: Boolean(result.accepted), providerId: trackRef.sourceId }
+  })
+  registerTrustedHandler(ipcMain, 'streaming:audius-stream', () => mainWindow, developmentOrigin, productionFileUrl, (args) => {
+    if (args.length !== 1 || !args[0] || args[0].sourceId !== 'audius' || typeof args[0].id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(args[0].id)) throw new Error('Invalid request')
+  }, async (_event, trackRef) => {
+    const provider = streamingRuntime.registry.get('audius')
+    const handoff = await provider.createPlaybackHandoff({ trackRef, mode: 'licensed-stream' })
+    if (!handoff?.accepted || handoff.providerId !== 'audius' || handoff.trackId !== trackRef.id) throw new Error('Request failed')
+    let target
+    try { target = new URL(handoff.endpoint) } catch { throw new Error('Request failed') }
+    const expectedPath = `/v1/tracks/${encodeURIComponent(trackRef.id)}/stream`
+    if (target.protocol !== 'https:' || target.hostname !== 'api.audius.co' || target.port || target.username || target.password || target.pathname !== expectedPath || target.searchParams.get('app_name') !== 'ZINX' || [...target.searchParams.keys()].some((key) => key !== 'app_name')) throw new Error('Request failed')
+    return { sourceId: 'audius', trackId: trackRef.id, audioUrl: target.href }
+  })
   registerTrustedHandler(ipcMain, 'library:add-folder', () => mainWindow, developmentOrigin, productionFileUrl, validateNoArguments, (event) => {
     const owner = BrowserWindow.fromWebContents(event.sender)
     if (!owner || owner.isDestroyed()) throw new Error('Request failed')

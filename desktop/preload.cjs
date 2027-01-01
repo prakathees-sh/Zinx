@@ -15,6 +15,14 @@ const bridge = Object.freeze({
   toggleLikedTrack: (trackRef) => ipcRenderer.invoke('collection:toggle-like', trackRef),
   recordPlayedTrack: (trackRef) => ipcRenderer.invoke('collection:record-play', trackRef),
   savePreferences: (preferences) => ipcRenderer.invoke('preferences:save', preferences),
+  searchStreaming: (query) => ipcRenderer.invoke('streaming:search', query),
+  handoffStreamingTrack: (trackRef) => ipcRenderer.invoke('streaming:handoff', trackRef),
+  getAudiusStreamUrl: (trackRef) => ipcRenderer.invoke('streaming:audius-stream', trackRef),
+  getStreamingAccounts: () => ipcRenderer.invoke('streaming:accounts'),
+  connectStreamingAccount: (providerId) => ipcRenderer.invoke('streaming:connect', providerId),
+  cancelStreamingConnect: (providerId) => ipcRenderer.invoke('streaming:cancel-connect', providerId),
+  disconnectStreamingAccount: (providerId) => ipcRenderer.invoke('streaming:disconnect', providerId),
+  refreshStreamingAccount: (providerId) => ipcRenderer.invoke('streaming:refresh', providerId),
 })
 
 contextBridge.exposeInMainWorld('zinx', bridge)

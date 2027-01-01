@@ -143,6 +143,9 @@ function createSpotifyProviderAdapter(options = {}) {
       }
 
       if (!response?.ok) {
+        if (response?.status === 401 && typeof options.onAuthFailure === 'function') {
+          try { await options.onAuthFailure() } catch { /* auth state reporting cannot alter search safety */ }
+        }
         const normalized = normalizeProviderError(
           { status: response?.status ?? 503 },
           { providerId: SPOTIFY_PROVIDER_ID },

@@ -119,6 +119,7 @@ test('content policy keeps production strict and allows only the development ser
   assert.match(productionPolicy, /style-src 'self'/)
   assert.doesNotMatch(productionPolicy, /unsafe-eval|127\.0\.0\.1/)
   assert.match(productionPolicy, /style-src-attr 'unsafe-inline'/)
+  assert.match(productionPolicy, /media-src[^;]*https:\/\/api\.audius\.co https:\/\/\*\.audius\.co/)
   assert.doesNotMatch(productionPolicy, /script-src[^;]*unsafe-inline/)
   assert.doesNotMatch(productionPolicy, /(?:^|; )style-src [^;]*unsafe-inline/)
   assert.match(developmentPolicy, /script-src 'self' 'unsafe-inline'/)

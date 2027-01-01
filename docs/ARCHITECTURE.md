@@ -37,3 +37,10 @@ Renderer hooks & UI (src/ui/hooks/*, src/ui/components/*, src/ui/App.tsx)
 - Electron renderer runs with `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, and a strict production CSP.
 - All IPC passes through the frozen `window.zinx` preload bridge and main-process sender/shape validation.
 - Custom `zinx-audio://` and `zinx-art://` protocols validate strict URL shapes (40-char hex IDs) and confine resolved `realpath` targets inside authorized saved folders or the owned artwork directory.
+
+## Provider Playback
+
+- Audius public tracks use the official `GET /v1/tracks/{id}/stream?app_name=ZINX` handoff, resolved in Electron main and loaded by the existing `AudioEngine`. Audio remains a remote media response; ZINX does not download or persist it. The renderer accepts only the validated Audius source identity and API route. See the [Audius API reference](https://docs.audius.co/api/) and [track access documentation](https://docs.audius.co/developers/guides/gate-release-access/); gated streams can fail without the track owner’s authorization.
+- Spotify search results open the official Spotify track in the installed/web player. ZINX does not connect Spotify audio to `AudioEngine`: Spotify’s [Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk) is a separate browser SDK with account and scope requirements, and this Electron app does not load or host that SDK. Spotify therefore does not report in-player play/pause/seek state.
+- Deezer search results open Deezer’s official track page. The public catalog adapter has no full-track stream path; Deezer remains external playback unless an approved supported SDK integration is provided.
+- Remote Audius queue items retain source-qualified identity and use the same queue transitions as local tracks. Local tracks still use the existing `zinx-audio://` source path.

@@ -153,6 +153,7 @@ export function NowPlayingPanel({
             <div className="panel-track-copy">
               <h2>{selected.title}</h2>
               <p className="panel-artist">{selected.artists.map((a) => a.name).join(', ')}</p>
+              {selected.sourceId !== 'local-library' && <small className="provider-attribution">Streaming from {selected.sourceId === 'audius' ? 'Audius' : selected.sourceId}</small>}
             </div>
             <button
               className={`icon-button panel-like-button ${isSelectedLiked ? 'is-active' : ''}`}

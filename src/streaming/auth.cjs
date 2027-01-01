@@ -265,7 +265,7 @@ function toContractAuthSnapshot(accountSnapshot) {
 
 function toSafeAuthError(error, fallbackCode = 'connection-failed') {
   if (isAuthError(error)) return error
-  if (error?.name === 'AbortError') return createAuthError('cancelled', false)
+  if (error?.name === 'AbortError' || error?.code === 'cancelled') return createAuthError('cancelled', false)
   if (error?.code === 'credentials-revoked') return createAuthError('credentials-revoked', false)
   return createAuthError(fallbackCode, fallbackCode !== 'credentials-revoked')
 }
@@ -345,6 +345,51 @@ function createAuthLifecycleManager(options = {}) {
     return snapshot ? toContractAuthSnapshot(snapshot) : null
   }
 
+  async function restore(providerId) {
+    const adapter = getAdapter(providerId)
+    if (!adapter) throw new RangeError(`Unknown auth adapter: ${providerId}`)
+    try {
+      const stored = await storage.get(providerId)
+      if (!stored) return getSnapshot(providerId)
+      if (
+        !isPlainRecord(stored) ||
+        stored.providerId !== providerId ||
+        !isPlainRecord(stored.credentials) ||
+        typeof stored.credentials.accessToken !== 'string' ||
+        !stored.credentials.accessToken ||
+        (stored.credentials.refreshToken !== null && stored.credentials.refreshToken !== undefined && typeof stored.credentials.refreshToken !== 'string')
+      ) {
+        await storage.delete(providerId)
+        return emit(makeSnapshot(providerId, 'revoked', { error: createAuthError('credentials-revoked', false) }))
+      }
+      const scopeCheck = validateRequiredScopes(stored.scopes, adapter.requiredScopes)
+      if (!scopeCheck.valid) {
+        await storage.delete(providerId)
+        return emit(makeSnapshot(providerId, 'revoked', { error: createAuthError('invalid-scopes', false) }))
+      }
+      const expiresAt = typeof stored.expiresAt === 'number' && Number.isFinite(stored.expiresAt) ? stored.expiresAt : null
+      const expired = expiresAt !== null && now() + expiryBufferMs >= expiresAt
+      return emit(makeSnapshot(providerId, expired ? 'expired' : 'connected', {
+        accountLabel: stored.accountLabel,
+        expiresAt,
+        scopes: scopeCheck.granted,
+        error: expired ? createAuthError('authentication-required', true) : null,
+      }))
+    } catch {
+      return emit(makeSnapshot(providerId, 'failed', { error: createAuthError('storage-unavailable', false) }))
+    }
+  }
+
+  async function getAccessToken(providerId) {
+    let current = checkExpiry(providerId)
+    if (!current || !['connected', 'expired'].includes(current.status)) return null
+    if (current.status === 'expired') current = await refresh(providerId)
+    if (current?.status !== 'connected') return null
+    const stored = await storage.get(providerId)
+    const token = stored?.credentials?.accessToken
+    return typeof token === 'string' && token ? token : null
+  }
+
   function listSnapshots() {
     return Object.freeze([...snapshots.values()])
   }
@@ -376,6 +421,9 @@ function createAuthLifecycleManager(options = {}) {
     if (!adapter) {
       throw new RangeError(`Unknown auth adapter: ${providerId}`)
     }
+    if (storage.isPersistent && !storage.isEncrypted) {
+      return emit(makeSnapshot(providerId, 'failed', { error: createAuthError('storage-unavailable', false) }))
+    }
     if (connectOptions.signal?.aborted) {
       return emit(makeSnapshot(providerId, 'disconnected', { error: createAuthError('cancelled', false) }))
     }
@@ -387,6 +435,9 @@ function createAuthLifecycleManager(options = {}) {
       const result = await adapter.connect(connectOptions)
       if (gen !== getGeneration(providerId)) {
         return getSnapshot(providerId)
+      }
+      if (connectOptions.signal?.aborted) {
+        return emit(makeSnapshot(providerId, 'disconnected', { error: createAuthError('cancelled', false) }))
       }
       if (!isPlainRecord(result)) {
         return emit(makeSnapshot(providerId, 'failed', { error: createAuthError('connection-failed', true) }))
@@ -522,15 +573,13 @@ function createAuthLifecycleManager(options = {}) {
       throw new RangeError(`Unknown auth adapter: ${providerId}`)
     }
     bumpGeneration(providerId)
-    try {
-      await storage.delete(providerId)
-    } catch {
-      // Ensure local state still transitions to disconnected.
+    let stored
+    try { stored = await storage.get(providerId) } catch {
+      return emit(makeSnapshot(providerId, 'failed', { error: createAuthError('storage-unavailable', false) }))
     }
-    try {
-      await adapter.disconnect(disconnectOptions)
-    } catch {
-      // Swallow provider cleanup errors so disconnect always completes safely.
+    try { await adapter.disconnect({ ...disconnectOptions, storedCredentials: stored?.credentials ?? null }) } catch { /* local deletion remains authoritative */ }
+    try { await storage.delete(providerId) } catch {
+      return emit(makeSnapshot(providerId, 'failed', { error: createAuthError('storage-unavailable', false) }))
     }
     return emit(makeSnapshot(providerId, 'disconnected'))
   }
@@ -588,6 +637,8 @@ function createAuthLifecycleManager(options = {}) {
     getSnapshot,
     getContractSnapshot,
     listSnapshots,
+    restore,
+    getAccessToken,
     hasRequiredScopes,
     connect,
     refresh,

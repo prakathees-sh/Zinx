@@ -24,10 +24,17 @@ test('preload exposes only the frozen ZINX bridge and invokes the intended IPC c
   assert.deepEqual(Object.keys(bridge).sort(), [
     'addMusicFolder',
     'addTrackToPlaylist',
+    'cancelStreamingConnect',
+    'connectStreamingAccount',
     'createPlaylist',
     'deletePlaylist',
+    'disconnectStreamingAccount',
+    'getAudiusStreamUrl',
     'getLibrary',
+    'getStreamingAccounts',
+    'handoffStreamingTrack',
     'recordPlayedTrack',
+    'refreshStreamingAccount',
     'removeMusicFolder',
     'removeTrackFromPlaylist',
     'renamePlaylist',
@@ -35,6 +42,7 @@ test('preload exposes only the frozen ZINX bridge and invokes the intended IPC c
     'rescanFolder',
     'rescanFolders',
     'savePreferences',
+    'searchStreaming',
     'toggleLikedTrack',
   ])
 
@@ -54,6 +62,14 @@ test('preload exposes only the frozen ZINX bridge and invokes the intended IPC c
   await bridge.toggleLikedTrack(trackRef)
   await bridge.recordPlayedTrack(trackRef)
   await bridge.savePreferences(preferences)
+  await bridge.searchStreaming('Query')
+  await bridge.getAudiusStreamUrl({ sourceId: 'audius', id: 'aud-1' })
+  await bridge.handoffStreamingTrack(trackRef)
+  await bridge.getStreamingAccounts()
+  await bridge.connectStreamingAccount('spotify')
+  await bridge.cancelStreamingConnect('spotify')
+  await bridge.disconnectStreamingAccount('spotify')
+  await bridge.refreshStreamingAccount('spotify')
   assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(0, 13))), [
     ['library:get'],
     ['library:add-folder'],
@@ -71,4 +87,14 @@ test('preload exposes only the frozen ZINX bridge and invokes the intended IPC c
   ])
   assert.equal(calls[13][0], 'preferences:save')
   assert.deepEqual(JSON.parse(JSON.stringify(calls[13][1])), preferences)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(14))), [
+    ['streaming:search', 'Query'],
+    ['streaming:audius-stream', { sourceId: 'audius', id: 'aud-1' }],
+    ['streaming:handoff', trackRef],
+    ['streaming:accounts'],
+    ['streaming:connect', 'spotify'],
+    ['streaming:cancel-connect', 'spotify'],
+    ['streaming:disconnect', 'spotify'],
+    ['streaming:refresh', 'spotify'],
+  ])
 })

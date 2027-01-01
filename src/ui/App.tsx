@@ -16,7 +16,8 @@ import {
 } from '../library/libraryBrowse.cjs'
 import type { LibrarySortMode } from '../library/libraryBrowse.cjs'
 import type { LibrarySnapshot } from '../library/desktopBridge'
-import { resolvePlatformAdapter } from '../platform/resolvePlatformAdapter'
+import type { Track } from '../library/types'
+import { createElectronPlatformAdapter } from '../platform/electronAdapter'
 import { useAppearance } from './hooks/useAppearance'
 import { useCollection } from './hooks/useCollection'
 import { useLibrary } from './hooks/useLibrary'
@@ -24,6 +25,7 @@ import { useMusicSources } from './hooks/useMusicSources'
 import { useNavigation } from './hooks/useNavigation'
 import { usePlayback } from './hooks/usePlayback'
 import { useUserPreferences } from './hooks/useUserPreferences'
+import { useStreamingAccounts } from './hooks/useStreamingAccounts'
 import { resolveInitialRoute } from './preferences/userPreferences.cjs'
 import type { UserPreferences } from './preferences/userPreferences.cjs'
 import type { QualifiedAlbumEntry } from './types'
@@ -41,17 +43,16 @@ import { Topbar } from './components/Topbar'
 
 export default function App() {
   const desktop = window.zinx
-  const [platform] = useState(() => resolvePlatformAdapter({
-    desktopBridge: desktop,
-    androidBridge: window.zinxAndroid,
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
-  }))
+  const [platform] = useState(() => createElectronPlatformAdapter(desktop))
   const userPrefs = useUserPreferences({ desktop })
+  const streamingAccounts = useStreamingAccounts(desktop)
   const [sidebarOpen, setSidebarOpen] = useState(() => !userPrefs.preferences.sidebarCollapsedByDefault)
   const [panelOpen, setPanelOpen] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [sort, setSort] = useState<LibrarySortMode>(() => userPrefs.preferences.defaultLibrarySort)
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
+  const [providerTracks, setProviderTracks] = useState<Track[]>([])
+  const [providerMessage, setProviderMessage] = useState('')
   const [artworkAccent, setArtworkAccent] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchFocusRequestedRef = useRef(false)
@@ -81,6 +82,8 @@ export default function App() {
     onPlaylistDeleted: () => nav.openLibraryFilter('Playlists'),
   })
 
+  const playbackTracks = useMemo(() => [...library.activeTracks, ...providerTracks], [library.activeTracks, providerTracks])
+
   const handleAudioDiagnostic = useCallback((event: { severity: 'info' | 'warn' | 'error'; code?: string; message: string; context?: Record<string, string | number | boolean> }) => {
     musicSources.diagnostics.record({
       severity: event.severity,
@@ -93,7 +96,7 @@ export default function App() {
 
   const playback = usePlayback({
     desktop,
-    activeTracks: library.activeTracks,
+    activeTracks: playbackTracks,
     onRecordPlayed: collection.recordPlayed,
     onQueueNotice: library.setLibraryNotice,
     onDiagnostic: handleAudioDiagnostic,
@@ -202,6 +205,25 @@ export default function App() {
   nav.useReconcileRoute(availableRouteKeys)
 
   const searchResults = useMemo(() => searchTracks(library.activeTracks, nav.query), [library.activeTracks, nav.query])
+
+  useEffect(() => {
+    if (nav.page !== 'Search' || !desktop?.searchStreaming || !nav.query.trim()) {
+      setProviderTracks([])
+      setProviderMessage('')
+      return
+    }
+    let active = true
+    const timer = window.setTimeout(() => {
+      void desktop.searchStreaming!(nav.query).then((result) => {
+        if (!active) return
+        setProviderTracks(result.tracks)
+        setProviderMessage(result.providers.map((provider) => `${provider.providerName}: ${provider.status}`).join(' · '))
+      }).catch(() => {
+        if (active) { setProviderTracks([]); setProviderMessage('Streaming search is temporarily unavailable.') }
+      })
+    }, 250)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [desktop, nav.page, nav.query])
   const likedTrackItems = useMemo(
     () => library.activeTracks.filter((track) => collection.likedKeySet.has(getTrackIdentityKey(track))),
     [collection.likedKeySet, library.activeTracks],
@@ -305,6 +327,14 @@ export default function App() {
   }, [aggregatedAlbums, playback])
 
   const handleToggleAppearance = useCallback(() => setAppearanceOpen((open) => !open), [])
+  const providerAccountManagementProps = useMemo(() => ({
+    accounts: streamingAccounts.accounts,
+    busyProvider: streamingAccounts.busyProvider,
+    onConnect: (providerId: string) => { void streamingAccounts.connect(providerId) },
+    onCancel: streamingAccounts.cancel,
+    onDisconnect: (providerId: string) => { void streamingAccounts.disconnect(providerId) },
+    onRefresh: (providerId: string) => { void streamingAccounts.refresh(providerId) },
+  }), [streamingAccounts])
   const handleCloseAppearance = useCallback(() => {
     setAppearanceOpen(false)
     const trigger = document.querySelector<HTMLButtonElement>('[data-appearance-trigger="true"]')
@@ -343,6 +373,7 @@ export default function App() {
           preferences={appearance.preferences}
           resolved={appearance.resolved}
           userPreferences={userPrefs.preferences}
+          providerAccounts={desktop?.getStreamingAccounts ? providerAccountManagementProps : undefined}
           onClose={handleCloseAppearance}
           onThemeChange={appearance.setThemeId}
           onAccentModeChange={appearance.setAccentMode}
@@ -417,6 +448,8 @@ export default function App() {
               query={nav.query}
               searchInputRef={searchInputRef}
               searchResults={searchResults}
+              providerTracks={providerTracks}
+              providerMessage={providerMessage}
               needsLibraryPanel={needsLibraryPanel}
               libraryViewState={libraryViewState}
               libraryNotice={library.libraryNotice}
@@ -429,9 +462,25 @@ export default function App() {
               onQueryChange={nav.updateSearchQuery}
               onRetry={library.retryLibraryLoad}
               onAddFolder={library.addMusicFolder}
-              onPlayTrack={playback.playTrack}
-              onQueue={playback.addToQueue}
-              onPlayNext={playback.playNextInQueue}
+              onPlayTrack={(track, tracks, context) => {
+                if (track.sourceId === 'local-library' || track.sourceId === 'audius') {
+                  const contextTracks = track.sourceId === 'audius' ? tracks.filter((item) => item.sourceId === 'audius') : tracks
+                  playback.playTrack(track, contextTracks, context)
+                } else {
+                  if (playback.playing) playback.togglePlayback()
+                  void desktop?.handoffStreamingTrack?.({ sourceId: track.sourceId, id: track.id }).then(() => {
+                    library.setLibraryNotice(`${track.sourceId === 'spotify' ? 'Spotify' : 'Deezer'} opened. Playback is controlled by that provider.`)
+                  }).catch(() => playback.setPlaybackError('Could not open this provider track.'))
+                }
+              }}
+              onQueue={(track) => {
+                if (track.sourceId === 'local-library' || track.sourceId === 'audius') playback.addToQueue(track)
+                else library.setLibraryNotice('Spotify and Deezer tracks play in their official players and cannot be queued in ZINX.')
+              }}
+              onPlayNext={(track) => {
+                if (track.sourceId === 'local-library' || track.sourceId === 'audius') playback.playNextInQueue(track)
+                else library.setLibraryNotice('Spotify and Deezer tracks play in their official players and cannot be queued in ZINX.')
+              }}
               onToggleLike={collection.toggleLike}
               onAddToPlaylist={desktop ? collection.addTrackToPlaylist : undefined}
             />

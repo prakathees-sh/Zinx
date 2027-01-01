@@ -185,6 +185,16 @@ test('M6.1: playback state transitions follow idle -> loading -> playing -> paus
   assert.equal(engine.getSnapshot().duration, 0)
 })
 
+test('M10.9: cross-origin Audius streams use anonymous CORS while local audio stays unchanged', () => {
+  const { engine, audioInstances } = createHarness()
+  engine.load({ ...makeTrack('aud-1'), sourceId: 'audius', audioUrl: 'https://api.audius.co/v1/tracks/aud-1/stream?app_name=ZINX' })
+  assert.equal(audioInstances[1].crossOrigin, 'anonymous')
+
+  engine.load(makeTrack('local-1'))
+  assert.equal(audioInstances[2].crossOrigin, null)
+  engine.dispose()
+})
+
 test('M6.1: rapid track switching disposes previous decks and ignores stale events and rejections', async () => {
   const { engine, audioInstances } = createHarness()
   let rejectFirstPlay

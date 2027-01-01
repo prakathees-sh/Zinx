@@ -59,7 +59,7 @@ export interface ProviderAuthAdapter {
   readonly providerId: string
   readonly requiredScopes?: readonly string[]
   connect(options?: { signal?: AbortSignal }): Promise<AuthAdapterResult>
-  disconnect(options?: { signal?: AbortSignal }): Promise<void>
+  disconnect(options?: { signal?: AbortSignal; storedCredentials?: Record<string, unknown> | null }): Promise<void>
   refresh?(current: StoredCredentialRecord | null, options?: { signal?: AbortSignal }): Promise<AuthAdapterResult>
 }
 
@@ -85,6 +85,8 @@ export interface AuthLifecycleManager {
   getSnapshot(providerId: string): ProviderAccountSnapshot | null
   getContractSnapshot(providerId: string): ProviderAuthSnapshot | null
   listSnapshots(): readonly ProviderAccountSnapshot[]
+  restore(providerId: string): Promise<ProviderAccountSnapshot | null>
+  getAccessToken(providerId: string): Promise<string | null>
   hasRequiredScopes(providerId: string, requiredScopes?: readonly string[]): boolean
   connect(providerId: string, options?: { signal?: AbortSignal }): Promise<ProviderAccountSnapshot | null>
   refresh(providerId: string, options?: { signal?: AbortSignal }): Promise<ProviderAccountSnapshot | null>
